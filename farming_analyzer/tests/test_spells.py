@@ -67,9 +67,12 @@ class SpellTableTest(unittest.TestCase):
         # Ring k starts at strength + 1 - k hp and hits until it drops below 0.
         self.assertEqual([0, 3, 3, 2, 2, 1, 0], [cone_hits(5, ring) for ring in range(7)])
         self.assertEqual([3, 2, 2, 1, 0], [cone_hits(4, ring) for ring in range(1, 6)])
-        self.assertEqual(0, cone_hits(0, 1))
+        # Strength 0 still expands ring 1 (radius 1) with 0 hp: one hit.
+        self.assertEqual([1, 0], [cone_hits(0, 1), cone_hits(0, 2)])
+        self.assertEqual(0, cone_hits(-1, 1))
         self.assertEqual(2, full_hit_reach(5))
         self.assertEqual(1, full_hit_reach(4))
+        self.assertEqual(1, full_hit_reach(0))
 
     def test_resolve_spell_uses_the_cast_archetype(self):
         analyzer = FarmingAnalyzer()
@@ -89,6 +92,9 @@ class SpellTableTest(unittest.TestCase):
             analyzer.resolve_spell("firestorm", 6)
         with self.assertRaises(ValueError):
             analyzer.resolve_spell("no such spell")
+        # Holy word's cone hurts only undead (attack_hit_map): not modelled.
+        with self.assertRaises(ValueError):
+            analyzer.resolve_spell("holy word")
 
     def test_regen_constants_come_from_player_h(self):
         constants, complete = read_regen_constants(SERVER_ROOT)
@@ -161,6 +167,15 @@ class SpellCliTest(unittest.TestCase):
         self.rejects("--damage-per-attack", "21", "--heal-amount", "17.5",
                      "--heal-cost", "0", "--heal-delay", "1")
         self.rejects("--damage-per-attack", "21", "--health-regen", "-1")
+        self.rejects("--spell", "magic bullet", "--damage-per-hit", "30",
+                     "--cast-distance", "2")
+        # A heal spell needs mana for at least one cast, within the pool.
+        self.rejects("--damage-per-attack", "21", "--heal-amount", "17.5",
+                     "--heal-cost", "4", "--heal-delay", "1")
+        self.rejects("--damage-per-attack", "21", "--mana-cost", "13", "--mana-regen", "1.4",
+                     "--max-mana", "86", "--heal-amount", "17.5", "--heal-cost", "4",
+                     "--heal-delay", "1", "--heal-mana", "100")
+        self.rejects("--damage-per-attack", "21", "--health-regen", "1.2", "--meditation")
 
     def test_spell_profile_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -303,6 +318,35 @@ class FirestormSpotTest(unittest.TestCase):
         unhurt = self.analyze(path, fragile)
         self.assertGreater(hurt.mana_rest_seconds, unhurt.mana_rest_seconds)
         self.assertLess(hurt.xp_hour, unhurt.xp_hour)
+
+    def test_route_timing_keeps_the_health_rest(self):
+        # With --character-speed, route timing recomputes every lap: the
+        # health cycle must survive it, for maps and circuits alike.
+        fragile = firestorm(player_ac=20, player_protections=(), max_health=200.0,
+                            character_speed=0.875, circuit_size=2,
+                            path_pattern=r"underground_city_0_[01]$")
+        hurt = {result.path: result for result in self.analyzer.scan(
+            replace(fragile, health_regen=1.2))}
+        unhurt = {result.path: result for result in self.analyzer.scan(fragile)}
+        self.assertEqual(set(hurt), set(unhurt))
+        self.assertTrue(any(path.startswith("circuit[") for path in hurt))
+        for path, result in hurt.items():
+            self.assertGreater(result.route_steps, 0, path)
+            self.assertGreater(result.mana_rest_seconds, unhurt[path].mana_rest_seconds, path)
+            self.assertLess(result.xp_hour, unhurt[path].xp_hour, path)
+
+    def test_melee_health_rest_keeps_the_combat_time(self):
+        melee = options(player_level=22, character_level=42, melee_damage=90,
+                        weapon_class=48, weapon_speed=3.0, player_attacks=(("slash", 100),),
+                        attack_type="slash", max_health=120.0, player_ac=20,
+                        player_protections=())
+        path = OLD_OUTPOST / "old_outpost_a_0202"
+        plain = self.analyze(path, melee)
+        resting = self.analyze(path, replace(melee, health_regen=1.2))
+        # A swing per weapon delay: the clear's combat time, rests on top.
+        self.assertAlmostEqual(plain.active_clear_seconds, resting.active_clear_seconds)
+        self.assertGreater(resting.mana_rest_seconds, 0.0)
+        self.assertLess(resting.xp_hour, plain.xp_hour)
 
 
 if __name__ == "__main__":

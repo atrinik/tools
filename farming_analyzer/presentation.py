@@ -387,6 +387,7 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
                 f"   mana: {result.mana_spent_clear:.0f} spent per clear; "
                 f"~{result.burst_kills:.1f}/{result.spawns:g} mobs per full "
                 f"{options.max_mana:g}+{options.mana_crystal:g} crystal burst"
+                f"{' (until the first mana or health rest)' if options.simulate_health else ''}"
             )
         if options.max_health > 0.0:
             lines.append(

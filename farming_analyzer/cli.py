@@ -255,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
             spell = analyzer.resolve_spell(args.spell, args.cast_distance)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
+        if args.cast_distance is not None and not spell.cone:
+            raise SystemExit(f"--cast-distance applies to cone spells; {spell.name} is not one")
         damage_per_attack = args.damage_per_hit * spell.hits_per_cast
     if simulate_melee and damage_per_attack is not None:
         raise SystemExit("fixed damage inputs cannot be combined with melee simulation stats")
@@ -284,8 +286,10 @@ def main(argv: list[str] | None = None) -> int:
     if (args.attack_delay is not None and damage_per_attack is None and
             args.mana_cost is None):
         raise SystemExit("--attack-delay requires --damage-per-attack or mana simulation")
-    if args.meditation and not (simulate_mana or args.health_regen > 0.0):
-        raise SystemExit("--meditation requires mana simulation or --health-regen")
+    if args.meditation and not (simulate_mana or (args.health_regen > 0.0 and
+                                                  args.max_health is not None)):
+        raise SystemExit(
+            "--meditation requires mana simulation, or --health-regen with --max-health")
     if args.meditation_delay < 0.0:
         raise SystemExit("meditation delay cannot be negative")
     if args.meditation_delay and not args.meditation:
@@ -314,6 +318,13 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--heal-mana requires a heal spell")
     if args.heal_mana is not None and args.heal_mana < 0.0:
         raise SystemExit("heal mana cannot be negative")
+    if args.heal_amount is not None:
+        heal_mana = args.heal_mana if args.heal_mana is not None else args.mana_reserve
+        if heal_mana < args.heal_cost:
+            raise SystemExit(
+                "a heal spell needs --heal-mana (or --mana-reserve) of at least --heal-cost")
+        if simulate_mana and heal_mana > args.max_mana:
+            raise SystemExit("heal mana cannot exceed native max mana")
     if args.mana_crystal > 0.0 and args.max_mana < 2.0:
         raise SystemExit("native max mana must be at least 2 to recharge a crystal")
     if args.mana_crystal < 0.0:

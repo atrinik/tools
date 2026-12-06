@@ -825,8 +825,12 @@ tick and lose 2 hp a tick until they drop below zero (`types/cone.c`
 `--cast-distance N` is the target's ring when the cone is cast. Its default is
 the farthest ring that still takes the most hits (ring 2 at strength 5): a
 slower melee monster there needs a step before it can swing. A distance
-outside the cone's rings is an error. Any other spell hits its target once
-per cast. With AoE targets (`--targets-per-attack` or `--aoe-radius`), a
+outside the cone's rings, or a `--cast-distance` for a spell that is not a
+cone, is an error. Any other spell hits its target once per cast; a spell
+whose archetype is missing from content is modelled that way with a warning.
+A cone whose archetype names a `race` (holy word: undead) hurts only that
+race (`attack_hit_map()`), which the model does not handle, so it is
+rejected. With AoE targets (`--targets-per-attack` or `--aoe-radius`), a
 cone's other monsters are assumed to stand one ring further back, so each
 extra target counts as the next ring's share of a hit
 (`hits(N + 1) / hits(N)`, two thirds at ring 2). This is the stated
@@ -849,7 +853,9 @@ PLAYER_REGEN_MODIFIER` up to `PLAYER_REGEN_MODIFIER_MAX`, read from
 `include/player.h` (server defaults with a warning when absent). The
 character rests only when the next attack cannot be paid, out of mana or with
 too little health for its expected damage, and every rest and every lap ends
-with mana, crystal and health full. `mana_rest_seconds` then includes the
+with mana, crystal and health full. That trigger uses mean damage to time the
+rests; it is not a rest policy, and encounter safety still judges each pull
+against a full health bar. `mana_rest_seconds` then includes the
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
 
@@ -858,7 +864,8 @@ Meditation clock), so the encounter model's healing is
 `--healing-per-second + --health-regen`. `--heal-amount`, `--heal-cost` and
 `--heal-delay` describe the character's heal spell: its mean HP, its mana and
 the seconds of the action timer it shares with attacks. A pull can pay
-`--heal-mana / --heal-cost` heals (default `--mana-reserve`). The encounter
+`--heal-mana / --heal-cost` heals (default `--mana-reserve`; it must pay at
+least one heal and, with mana simulation, fit in `--max-mana`). The encounter
 model casts them on the way down to a pull's health trough: each restores its
 amount while the pack keeps hitting for the heal's delay and no kill
 progresses, so each gains `amount - incoming DPS x delay`, and a heal that
@@ -866,10 +873,14 @@ gains nothing is not cast. Heals are a safety reserve and are not charged to
 the rest cycle.
 
 Every input above defaults to the earlier behaviour: without them every field
-keeps its value, and JSON `assumptions` record them (`spell`,
+keeps its value, and JSON `assumptions` record them. (One earlier quirk is
+fixed alongside: a melee clear's `active_clear_seconds` and `clear_seconds`
+now count its swings, which they read as zero without `--character-speed`
+because melee has no `--attack-delay`; the steady-state laps and hourly
+rates already used the kill times.) The new assumptions are `spell`,
 `damage_per_hit`, `cast_distance`, `hits_per_cast`, `extra_target_share`,
-`mana_reserve`, `health_regen`, `heal_*` and the `regen_*` constants;
-`combat_model` reads `spell_hits_divided_by_attack_delay`).
+`mana_reserve`, `health_regen`, `heal_*` and the `regen_*` constants, and
+`combat_model` reads `spell_hits_divided_by_attack_delay` with `--spell`.
 
 The per-kill XP cap (`calc_skill_exp()`, 2.5% of the skill level's span from
 skill level 8) already makes every monster at or above the skill's level award

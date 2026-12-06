@@ -189,8 +189,19 @@ class FarmingAnalyzer:
         entry = entries.get(name.strip().casefold())
         if entry is None:
             raise ValueError(f"unknown spell: {name}")
-        attrs = self.archetypes.get(entry.archetype, {}).get("attrs", {})
-        return spell_model(entry, _integer(attrs.get("type")) == CONE_TYPE, cast_distance)
+        arch = self.archetypes.get(entry.archetype)
+        if arch is None:
+            self.source_warnings.add(
+                f"{entry.name}: cast archetype {entry.archetype or '(none)'} not found "
+                "in content; modelled as one hit per cast")
+        attrs = (arch or {}).get("attrs", {})
+        cone = _integer(attrs.get("type")) == CONE_TYPE
+        if cone and attrs.get("race"):
+            # attack_hit_map() lets a cone with a race hurt only that race.
+            raise ValueError(
+                f"{entry.name} hurts only {attrs['race']} monsters, which the "
+                "spell model does not handle")
+        return spell_model(entry, cone, cast_distance)
 
     def _load_npc_factions(self) -> set[str]:
         """Resolve authored faction ancestry rooted at the global NPC faction."""
@@ -1356,10 +1367,12 @@ class FarmingAnalyzer:
         combat = result.avg_kill_seconds * result.spawns / result.effective_targets_per_attack
         encounters = math.ceil(result.spawns / result.effective_targets_per_attack)
         overhead = encounters * options.seconds_per_kill + result.route_seconds
-        if options.simulate_mana:
+        damage_per_attack = (result.damage_clear / result.attacks_clear
+                             if result.attacks_clear > 0.0 else 0.0)
+        if self._cycles(options, damage_per_attack):
             active, rest, burst_attacks = self._mana_cycle_timing(
-                result.attacks_clear, overhead, options)
-            spent = result.attacks_clear * options.mana_cost
+                result.attacks_clear, overhead, options, damage_per_attack)
+            spent = result.attacks_clear * options.mana_cost if options.simulate_mana else 0.0
             average_attacks_kill = (result.attacks_clear *
                                     result.effective_targets_per_attack / result.spawns)
             result.burst_kills = min(
@@ -1378,7 +1391,7 @@ class FarmingAnalyzer:
             result.spawns, result.respawn_seconds,
             result.avg_kill_seconds * result.spawns, result.route_seconds,
             options, result.clear_seconds, result.effective_targets_per_attack,
-            result.spawn_events)
+            result.spawn_events, damage_per_attack)
         result.expected_kills_lap = expected
         result.expected_lap_seconds = lap
         result.spawn_availability = expected / result.spawns
@@ -2237,8 +2250,10 @@ class FarmingAnalyzer:
             damage_clear *= overlap
             danger *= overlap
         attacks_clear = single_target_attacks / effective_targets
-        combat_seconds = (attacks_clear * options.attack_delay
-                          if attacks_clear > 0.0 else
+        # Paid attacks times their seconds (a swing for melee, which has no
+        # attack delay), or fixed DPS time.
+        combat_seconds = (attacks_clear * options.seconds_per_attack
+                          if attacks_clear > 0.0 and options.seconds_per_attack > 0.0 else
                           single_target_combat_seconds / effective_targets)
         encounters = math.ceil(count / effective_targets)
         overhead_seconds = encounters * options.seconds_per_kill + options.seconds_per_map

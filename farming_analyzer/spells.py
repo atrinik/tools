@@ -108,10 +108,12 @@ def cone_hits(strength: int, ring: int) -> int:
     created with ``strength + 1 - k`` hp and hits on every tick until its hp
     drops below zero, losing 2 per tick (``types/cone.c`` ``process_func``,
     ``server/propagation.c`` ``propagation_cone`` and ``expand``). The
-    caster's own tile carries no fire, and no ring beyond ``strength``
-    exists.
+    caster's own tile carries no fire. Ring 1 always exists (the caster's
+    tile expands once, the radius being ``strength + 1``); a later ring only
+    while its parent survives its first tick, so none beyond ``strength``.
+    A negative strength casts nothing (``propagation_cone``).
     """
-    if strength < 1 or not 1 <= ring <= strength:
+    if strength < 0 or not 1 <= ring <= max(1, strength):
         return 0
     return (strength + 1 - ring) // 2 + 1
 
@@ -120,7 +122,7 @@ def full_hit_reach(strength: int) -> int:
     """The farthest ring that still takes a cone's most hits (its first ring's)."""
     most = cone_hits(strength, 1)
     reach = 0
-    for ring in range(1, strength + 1):
+    for ring in range(1, max(1, strength) + 1):
         if cone_hits(strength, ring) == most:
             reach = ring
     return reach
@@ -155,7 +157,8 @@ def spell_model(entry: SpellEntry, cone: bool, cast_distance: int | None) -> Spe
     hits = cone_hits(strength, distance)
     if hits <= 0:
         raise ValueError(
-            f"{entry.name} reaches rings 1 to {strength}; cast distance {distance} is outside it")
+            f"{entry.name} reaches rings 1 to {max(1, strength)}; cast distance "
+            f"{distance} is outside it")
     behind = cone_hits(strength, distance + 1)
     return SpellModel(entry.name, True, strength, distance, hits, behind / hits)
 
