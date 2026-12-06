@@ -492,6 +492,17 @@ class FarmingAnalyzer:
                 advance(tick, resting=True)
         return active_seconds, rest_seconds, first_burst
 
+    def _note_rest_cap(self, path: str, options: AnalysisOptions,
+                       damage_per_attack: float, pull_attacks: float) -> None:
+        """Note a spot where one pull costs more health than --rest-health
+        leaves above its share, so the cycle's floor is capped
+        (_mana_cycle_timing) and the share cannot be honoured."""
+        if (options.rest_health > 0.0 and options.simulate_health and
+                math.isfinite(damage_per_attack) and
+                options.max_health - damage_per_attack * pull_attacks <
+                options.rest_health * options.max_health):
+            getattr(self, "_rest_capped", set()).add(path)
+
     @staticmethod
     def _health_tick(hp: float, max_health: float, remainder: int, value: int,
                      ticks_second: int) -> tuple[float, int]:
@@ -1422,6 +1433,7 @@ class FarmingAnalyzer:
         damage_per_attack = (result.damage_clear / result.attacks_clear
                              if result.attacks_clear > 0.0 else 0.0)
         pull = (result.attacks_clear / encounters, result.encounter_need)
+        self._note_rest_cap(result.path, options, damage_per_attack, pull[0])
         if self._cycles(options, damage_per_attack):
             active, rest, burst_attacks = self._mana_cycle_timing(
                 result.attacks_clear, overhead, options, damage_per_attack, pull)
@@ -2328,6 +2340,7 @@ class FarmingAnalyzer:
                      if options.model_encounters else None)
         pull = (attacks_clear / encounters,
                 encounter.need if encounter is not None else 0.0)
+        self._note_rest_cap(relpath, options, damage_per_attack, pull[0])
         if self._cycles(options, damage_per_attack):
             active_clear_seconds, mana_rest_seconds, burst_attacks = (
                 self._mana_cycle_timing(attacks_clear, overhead_seconds, options,
@@ -2743,6 +2756,7 @@ class FarmingAnalyzer:
 
     def scan(self, options: AnalysisOptions) -> list[MapResult]:
         self.rejections = []
+        self._rest_capped: set[str] = set()
         matcher = re.compile(options.path_pattern, re.IGNORECASE) if options.path_pattern else None
         results = []
         for path in source_map_files(self.map_root):
@@ -2767,4 +2781,9 @@ class FarmingAnalyzer:
             result.location, result.nearby_landmarks = self.locations.describe(
                 result.map_paths, result.region, result.name)
             self._apply_approach(result, options)
+        if self._rest_capped:
+            self.source_warnings.add(
+                f"--rest-health {options.rest_health:g} cannot be honoured on "
+                f"{len(self._rest_capped)} spot(s): one pull costs more than the bar "
+                "allows above it, so she rests to full before each pull instead")
         return self._score(combined, options)

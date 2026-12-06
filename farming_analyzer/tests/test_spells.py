@@ -245,7 +245,16 @@ class SpellCliTest(unittest.TestCase):
             self.run_cli("--damage-per-attack", "21", "--save-profile", str(plain))
             storm = self.run_cli("--profile", str(plain), "--spell", "firestorm",
                                  "--damage-per-hit", "12.5")["assumptions"]
-            self.assertEqual(("firestorm", 37.5), (storm["spell"], storm["damage_per_attack"]))
+            self.assertEqual(("firestorm", 37.5, "fire"), (
+                storm["spell"], storm["damage_per_attack"], storm["attack_type"]))
+            self.assertIsNone(json.loads(plain.read_text())["attack_type"])
+            # An older profile that saved the fallback does not block it either.
+            legacy = Path(directory) / "legacy.json"
+            legacy.write_text(json.dumps({**json.loads(plain.read_text()),
+                                          "attack_type": "physical_average"}))
+            self.assertEqual("fire", self.run_cli(
+                "--profile", str(legacy), "--spell", "firestorm",
+                "--damage-per-hit", "12.5")["assumptions"]["attack_type"])
 
 
 class ManaAndHealthCycleTest(unittest.TestCase):
@@ -436,6 +445,16 @@ class FirestormSpotTest(unittest.TestCase):
         self.assertLess(careful.xp_hour, plain.xp_hour)
         # The encounter fields are the same model's, built once.
         self.assertEqual(plain.encounter_need, careful.encounter_need)
+
+    def test_a_rest_health_no_pull_can_keep_is_reported(self):
+        fragile = firestorm(player_ac=20, player_protections=(), max_health=60.0,
+                            health_regen=1.2, rest_health=0.95,
+                            path_pattern=r"old_outpost/old_outpost_a_0202$")
+        self.analyzer.source_warnings.clear()
+        self.analyzer.scan(fragile)
+        self.assertTrue(any("--rest-health 0.95 cannot be honoured on 1 spot(s)" in warning
+                            for warning in self.analyzer.source_warnings),
+                        self.analyzer.source_warnings)
 
     def test_route_timing_keeps_the_health_rest(self):
         # With --character-speed, route timing recomputes every lap: the

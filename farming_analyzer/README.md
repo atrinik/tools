@@ -868,7 +868,11 @@ rests by mean damage, while encounter safety judges each pull from a full
 bar. `--rest-health SHARE` (0 to 1, with `--health-regen` and
 `--max-health`) also rests before any pull that would leave less than that
 share of the bar, or less than the spot's expected pull need
-(`encounter_need`), whichever is more; a full bar always starts a pull. `mana_rest_seconds` then includes the
+(`encounter_need`), whichever is more; a full bar always starts a pull. Where
+one pull costs more than the bar allows above that share, the share cannot be
+honoured: she rests to full before each pull, and a warning counts those
+spots. A saved `--profile` keeps `--attack-type` only when it was given, so a
+fixed-damage profile used with `--spell` takes the spell's attack type. `mana_rest_seconds` then includes the
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
 

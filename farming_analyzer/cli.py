@@ -240,6 +240,14 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("profile must contain a JSON object")
         parser.set_defaults(**profile_defaults)
     args = parser.parse_args(raw_argv)
+    given_flags = {argument.split("=", 1)[0] for argument in raw_argv}
+    if (profile_args.profile is not None and args.spell and
+            "--attack-type" not in given_flags and args.attack_type == "physical_average"):
+        # A fixed-damage profile's fallback attack type never blocks the
+        # spell's own (older profiles saved the fallback).
+        args.attack_type = None
+    # What --save-profile keeps: the attack type as given, not its fallback.
+    given_attack_type = args.attack_type
     if profile_args.profile is not None:
         # A flag on the command line replaces its profile counterpart: a
         # saved --spell profile can rank a fixed-damage attack and back.
@@ -507,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             key: value for key, value in vars(args).items()
             if key not in excluded
         }
+        profile["attack_type"] = given_attack_type
         try:
             args.save_profile.write_text(json.dumps(profile, indent=2) + "\n")
         except OSError as exc:
