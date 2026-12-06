@@ -259,6 +259,9 @@ class AnalysisOptions:
     extra_target_share: float = 1.0
     # Native mana that attacks never spend (kept for heals).
     mana_reserve: float = 0.0
+    # Health share under which the character will not start a pull (it
+    # rests first); 0 rests only when the next attack cannot be survived.
+    rest_health: float = 0.0
     # Health: base regeneration per second as the client displays it (0
     # leaves health out of the rest cycle), and a heal spell: HP per cast,
     # mana per cast, seconds of the action timer per cast, and the mana a

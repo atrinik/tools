@@ -50,10 +50,11 @@ python3 -m tools.farming_analyzer 18 --damage-per-attack 60 --attack-delay 1 \
 
 # Model the server's Firestorm: 12.5 a hit, three hits a cast at two tiles,
 # 12 of 86 mana kept for three minor heals, health rests with Meditation.
+# 1.36 s is a measured rhythm; the server allows a cast every 1.125 s.
 python3 -m tools.farming_analyzer 16 --spell firestorm --damage-per-hit 12.5 \
   --attack-delay 1.36 --attack-type fire --mana-cost 13 --mana-regen 1.4 \
   --max-mana 86 --mana-reserve 12 --mana-crystal 100 --meditation \
-  --max-health 370 --health-regen 1.2 \
+  --max-health 370 --health-regen 1.2 --rest-health 0.95 \
   --heal-amount 17.5 --heal-cost 4 --heal-delay 1.36 --aoe-radius 3
 
 # Require reasonably open terrain and inspect maneuverability as its own ranking.
@@ -809,6 +810,13 @@ protection: the server rolls `SP_level_dam_adjust()` once per cast
 (`server/spell_util.c`), so the mean of the character's own hit lines is the
 measured input. `--damage-per-hit` replaces `--damage-per-attack`; the damage
 of one cast against one monster is the hit times the hits the cast lands.
+Without `--attack-type`, the spell's effect archetype gives it (its largest
+`attack_*`, weapon magic as `magic`); a different `--attack-type` warns. An
+`--attack-delay` shorter than the server's time between casts (the
+`wizardry spells` time in `include/skillist.h` plus the spell's `time`
+ticks: 1.125 s for Firestorm) warns too; pass the measured rhythm. On the
+command line `--spell` and `--damage-per-attack` each replace the other's
+values from a saved `--profile`.
 
 A spell whose archetype is a `CONE` (`type 88`, `include/define.h`; firestorm
 and icestorm) is cast with strength `bdur` by `cast_cone()`. Each ring's fire
@@ -827,7 +835,9 @@ the farthest ring that still takes the most hits (ring 2 at strength 5): a
 slower melee monster there needs a step before it can swing. A distance
 outside the cone's rings, or a `--cast-distance` for a spell that is not a
 cone, is an error. Any other spell hits its target once per cast; a spell
-whose archetype is missing from content is modelled that way with a warning.
+whose archetype is missing from content is modelled that way with a warning,
+and so is a projectile that bursts into a cone (meteor, asteroid, meteor
+swarm, frost nova): the burst is not modelled.
 A cone whose archetype names a `race` (holy word: undead) hurts only that
 race (`attack_hit_map()`), which the model does not handle, so it is
 rejected. With AoE targets (`--targets-per-attack` or `--aoe-radius`), a
@@ -853,9 +863,12 @@ PLAYER_REGEN_MODIFIER` up to `PLAYER_REGEN_MODIFIER_MAX`, read from
 `include/player.h` (server defaults with a warning when absent). The
 character rests only when the next attack cannot be paid, out of mana or with
 too little health for its expected damage, and every rest and every lap ends
-with mana, crystal and health full. That trigger uses mean damage to time the
-rests; it is not a rest policy, and encounter safety still judges each pull
-against a full health bar. `mana_rest_seconds` then includes the
+with mana, crystal and health full. That default is the best case: it times
+rests by mean damage, while encounter safety judges each pull from a full
+bar. `--rest-health SHARE` (0 to 1, with `--health-regen` and
+`--max-health`) also rests before any pull that would leave less than that
+share of the bar, or less than the spot's expected pull need
+(`encounter_need`), whichever is more; a full bar always starts a pull. `mana_rest_seconds` then includes the
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
 
@@ -871,17 +884,22 @@ model casts them on the way down to a pull's health trough: each restores its
 amount while the pack keeps hitting for the heal's delay and no kill
 progresses, so each gains `amount - incoming DPS x delay`, and a heal that
 gains nothing is not cast. Heals are a safety reserve and are not charged to
-the rest cycle.
+the rest cycle. The trough model is mildly optimistic: it casts the heals
+exactly when they help most and takes the pack's damage rate at the trough
+as constant while they are cast.
 
 Every input above defaults to the earlier behaviour: without them every field
 keeps its value, and JSON `assumptions` record them. (One earlier quirk is
 fixed alongside: a melee clear's `active_clear_seconds` and `clear_seconds`
 now count its swings, which they read as zero without `--character-speed`
 because melee has no `--attack-delay`; the steady-state laps and hourly
-rates already used the kill times.) The new assumptions are `spell`,
+rates already used the kill times.) With `--health-regen`, `burst_kills`
+counts the kills before the first rest of either kind, mana or health, and
+`mana_rest_seconds` includes health rests. The new assumptions are `spell`,
 `damage_per_hit`, `cast_distance`, `hits_per_cast`, `extra_target_share`,
-`mana_reserve`, `health_regen`, `heal_*` and the `regen_*` constants, and
-`combat_model` reads `spell_hits_divided_by_attack_delay` with `--spell`.
+`mana_reserve`, `rest_health`, `health_regen`, `heal_*` and the `regen_*`
+constants, and `combat_model` reads `spell_hits_divided_by_attack_delay` with
+`--spell`. Numeric flags reject `nan` and `inf`.
 
 The per-kill XP cap (`calc_skill_exp()`, 2.5% of the skill level's span from
 skill level 8) already makes every monster at or above the skill's level award

@@ -176,7 +176,8 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
     if options.health_regen > 0.0:
         offense += (
             f", health regen {options.health_regen:g}/s"
-            f"{' in the rest cycle' if options.simulate_health else ''}")
+            f"{' in the rest cycle' if options.simulate_health else ''}"
+            f"{f', resting below {options.rest_health:.0%} or the pull need' if options.rest_health else ''}")
     score_description = (
         "score = 40% estimated XP/hr + 15% estimated money/hr + "
         "10% estimated loot/hr + 25% safety + 10% maneuverability (normalized)"

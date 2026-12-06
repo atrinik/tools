@@ -5,12 +5,13 @@ import math
 import posixpath
 import re
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
 from .config import (
     ABILITY_TYPE,
+    ATTACK_TYPES,
     CONE_TYPE,
     CONSUMABLE_TYPES,
     EXIT_TYPE,
@@ -33,6 +34,7 @@ from .spells import (
     SpellEntry,
     SpellModel,
     read_regen_constants,
+    read_skill_time,
     read_spell_entries,
     spell_model,
 )
@@ -202,7 +204,27 @@ class FarmingAnalyzer:
             raise ValueError(
                 f"{entry.name} hurts only {attrs['race']} monsters, which the "
                 "spell model does not handle")
-        return spell_model(entry, cone, cast_distance)
+        burst = self.archetypes.get(attrs.get("other_arch", "") or "", {}).get("attrs", {})
+        if not cone and _integer(burst.get("type")) == CONE_TYPE:
+            # Meteor, asteroid and their swarms explode into a 360-degree
+            # burst of that cone (spell_util.c, projectile.c).
+            self.source_warnings.add(
+                f"{entry.name}: its {attrs['other_arch']} burst is not modelled; "
+                "modelled as one hit per cast")
+        attacks: dict[str, int] = {}
+        for name in SERVER_ATTACK_TYPES:
+            # Weapon magic is modelled as magic, as for the CLI's attack types.
+            key = "magic" if name == "weaponmagic" else name
+            attacks[key] = max(attacks.get(key, 0), _integer(attrs.get(f"attack_{name}")))
+        best = max(attacks, key=lambda name: attacks[name])
+        skill = read_skill_time(self.server_root)
+        if skill is None:
+            skill = 1
+            self.source_warnings.add(
+                "include/skillist.h wizardry spells time not found: 1 tick assumed")
+        return replace(spell_model(entry, cone, cast_distance),
+                       attack=best if attacks[best] > 0 and best in ATTACK_TYPES else "",
+                       cast_ticks=skill + max(0, entry.time))
 
     def _load_npc_factions(self) -> set[str]:
         """Resolve authored faction ancestry rooted at the global NPC faction."""
@@ -302,7 +324,8 @@ class FarmingAnalyzer:
     @staticmethod
     def _mana_cycle_timing(attacks: float, overhead_seconds: float,
                            options: AnalysisOptions,
-                           damage_per_attack: float = 0.0) -> tuple[float, float, float]:
+                           damage_per_attack: float = 0.0,
+                           pull: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float, float]:
         """Simulate attacks, native mana, crystal transfers, health and regeneration.
 
         The state starts and ends with every pool full, making the returned
@@ -318,10 +341,13 @@ class FarmingAnalyzer:
         costs ``damage_per_attack`` health (the clear's expected incoming
         damage spread over its attacks), health regenerates on the same ticks
         and Meditation clock as mana, and a rest lasts until health is full
-        too. The character rests only when the next attack cannot be paid:
-        out of mana, or with too little health to survive its expected
-        damage. Heal spells are a safety reserve for the encounter model and
-        are not cast here.
+        too. The character rests when the next attack cannot be paid: out of
+        mana, or with too little health to survive its expected damage. With
+        ``--rest-health`` it also rests before a pull (``pull``: paid attacks
+        per pull and the spot's expected pull need) that would leave less
+        health than that share of the bar or than the pull need, whichever
+        is more; a full bar always starts a pull. Heal spells are a safety
+        reserve for the encounter model and are not cast here.
         """
         attacks = max(0.0, attacks)
         unit_seconds = options.seconds_per_attack
@@ -408,16 +434,10 @@ class FarmingAnalyzer:
                     if add:
                         native = min(max_mana, native + add)
                 if health:
-                    # The server regenerates health only below the maximum
-                    # and drops the remainder at full health.
-                    if hp + 1e-9 < max_health:
-                        if tick_phase == 0:
-                            hp_remainder += int((hp_speed * modifier + 10.0) / hp_scale)
-                        add, hp_remainder = regenerated(hp_remainder)
-                        if add:
-                            hp = min(max_health, hp + add)
-                    else:
-                        hp_remainder = 0
+                    hp, hp_remainder = FarmingAnalyzer._health_tick(
+                        hp, max_health, hp_remainder,
+                        int((hp_speed * modifier + 10.0) / hp_scale) if tick_phase == 0 else 0,
+                        ticks_second)
                 if resting:
                     if mana:
                         recharge_crystal()
@@ -427,23 +447,36 @@ class FarmingAnalyzer:
             return not (native + 1e-9 < max_mana or crystal + 1e-9 < max_crystal or
                         hp + 1e-9 < max_health)
 
+        pull_attacks, pull_need = pull
+        pull_damage = damage_per_attack * pull_attacks if health else 0.0
+        floor = 0.0
+        if health and options.rest_health > 0.0 and pull_attacks > 0.0:
+            floor = max(options.rest_health * max_health,
+                        pull_need if math.isfinite(pull_need) else max_health)
+            floor = min(floor, max(0.0, max_health - pull_damage))
+        next_pull = 0.0
+
         remaining = attacks
         while remaining > 1e-9:
             unit = min(1.0, remaining)
             cost = options.mana_cost * unit if mana else 0.0
             damage = damage_per_attack * unit if health else 0.0
+            starts_pull = floor > 0.0 and attacks_done + 1e-9 >= next_pull
             if mana and native + 1e-9 < cost + options.mana_reserve and crystal > 0.0:
                 transfer = min(max_mana - native, crystal)
                 native += transfer
                 crystal -= transfer
             if ((mana and native + 1e-9 < cost + options.mana_reserve) or
-                    (health and hp - damage <= 0.0)):
+                    (health and hp - damage <= 0.0) or
+                    (starts_pull and hp - pull_damage + 1e-9 < floor)):
                 if refills == 0:
                     first_burst = attacks_done
                 refills += 1
                 while not rested():
                     advance(tick, resting=True)
                 continue
+            if starts_pull:
+                next_pull = attacks_done + pull_attacks
             native -= cost
             hp -= damage
             attacks_done += unit
@@ -460,6 +493,23 @@ class FarmingAnalyzer:
         return active_seconds, rest_seconds, first_burst
 
     @staticmethod
+    def _health_tick(hp: float, max_health: float, remainder: int, value: int,
+                     ticks_second: int) -> tuple[float, int]:
+        """One server tick of health regeneration (``player_do_some_living``):
+        below the maximum the tick's regen ``value`` (non-zero once a
+        second) joins the remainder, which pays whole points out
+        (``get_regen_amount``); at full health the remainder is dropped."""
+        if hp + 1e-9 >= max_health:
+            return hp, 0
+        remainder += value
+        add = 0
+        if remainder >= ticks_second * 10:
+            add = int(remainder / (ticks_second * 10))
+        elif remainder >= 10:
+            add = int(remainder / 10)
+        return min(max_health, hp + add), remainder - add * 10
+
+    @staticmethod
     def _cycles(options: AnalysisOptions, damage_per_attack: float) -> bool:
         """Whether laps run through the mana and health rest cycle."""
         return options.simulate_mana or (
@@ -473,7 +523,8 @@ class FarmingAnalyzer:
                          initial_seconds: float,
                          effective_targets: float | None = None,
                          spawn_events: tuple[tuple[float, float], ...] = (),
-                         damage_per_attack: float = 0.0) -> tuple[float, float]:
+                         damage_per_attack: float = 0.0,
+                         pull: tuple[float, float] = (0.0, 0.0)) -> tuple[float, float]:
         """Solve the steady-state revisit interval for a farming patrol.
 
         A spawned monster remains available until the next visit. Mirror the
@@ -525,7 +576,7 @@ class FarmingAnalyzer:
             if FarmingAnalyzer._cycles(options, damage_per_attack):
                 attacks = combat / options.seconds_per_attack
                 active, rest, _burst = FarmingAnalyzer._mana_cycle_timing(
-                    attacks, route_overhead, options, damage_per_attack)
+                    attacks, route_overhead, options, damage_per_attack, pull)
             else:
                 active = route_overhead + combat
                 rest = 0.0
@@ -1370,9 +1421,10 @@ class FarmingAnalyzer:
         overhead = encounters * options.seconds_per_kill + result.route_seconds
         damage_per_attack = (result.damage_clear / result.attacks_clear
                              if result.attacks_clear > 0.0 else 0.0)
+        pull = (result.attacks_clear / encounters, result.encounter_need)
         if self._cycles(options, damage_per_attack):
             active, rest, burst_attacks = self._mana_cycle_timing(
-                result.attacks_clear, overhead, options, damage_per_attack)
+                result.attacks_clear, overhead, options, damage_per_attack, pull)
             spent = result.attacks_clear * options.mana_cost if options.simulate_mana else 0.0
             average_attacks_kill = (result.attacks_clear *
                                     result.effective_targets_per_attack / result.spawns)
@@ -1392,7 +1444,7 @@ class FarmingAnalyzer:
             result.spawns, result.respawn_seconds,
             result.avg_kill_seconds * result.spawns, result.route_seconds,
             options, result.clear_seconds, result.effective_targets_per_attack,
-            result.spawn_events, damage_per_attack)
+            result.spawn_events, damage_per_attack, pull)
         result.expected_kills_lap = expected
         result.expected_lap_seconds = lap
         result.spawn_availability = expected / result.spawns
@@ -2081,11 +2133,13 @@ class FarmingAnalyzer:
             heal_casts=options.heal_casts)
 
     def _apply_encounter(self, result: MapResult, key: str, spawns: list[SpawnProfile],
-                         options: AnalysisOptions) -> None:
+                         options: AnalysisOptions,
+                         model: enc.EncounterModel | None = None) -> None:
         if not options.model_encounters:
             return
-        model = self.map_encounter(
-            key, spawns, options, aoe_targets=result.effective_targets_per_attack)
+        if model is None:
+            model = self.map_encounter(
+                key, spawns, options, aoe_targets=result.effective_targets_per_attack)
         if model is None:
             return
         encounter_options = self.encounter_options(
@@ -2267,10 +2321,17 @@ class FarmingAnalyzer:
         # fight), so spread it over the paid attacks.
         damage_per_attack = (damage_clear / attacks_clear
                              if attacks_clear > 0.0 else 0.0)
+        # The spot's expected pull need, for --rest-health: the encounter
+        # model is built once here and reused below.
+        encounter = (self.map_encounter(map_key, spawns, options,
+                                        aoe_targets=effective_targets)
+                     if options.model_encounters else None)
+        pull = (attacks_clear / encounters,
+                encounter.need if encounter is not None else 0.0)
         if self._cycles(options, damage_per_attack):
             active_clear_seconds, mana_rest_seconds, burst_attacks = (
                 self._mana_cycle_timing(attacks_clear, overhead_seconds, options,
-                                        damage_per_attack))
+                                        damage_per_attack, pull))
             average_attacks_kill = single_target_attacks / count
             completed_groups = math.floor(
                 burst_attacks / max(average_attacks_kill, 0.001))
@@ -2284,7 +2345,7 @@ class FarmingAnalyzer:
             count, respawn_seconds, single_target_combat_seconds,
             options.seconds_per_map, options, clear_seconds, effective_targets,
             tuple((spawn.attempt_seconds, spawn.attempt_probability) for spawn in spawns),
-            damage_per_attack)
+            damage_per_attack, pull)
         kills_hour = expected_kills_lap * 3600.0 / expected_lap_seconds
         clears_hour = kills_hour / count
         monster_counts: Counter[str] = Counter()
@@ -2343,7 +2404,7 @@ class FarmingAnalyzer:
             min_monster_level=min_monster_level,
             avg_monster_level=avg_monster_level,
         )
-        self._apply_encounter(result, map_key, spawns, options)
+        self._apply_encounter(result, map_key, spawns, options, encounter)
         return result
 
     @staticmethod
@@ -2388,12 +2449,14 @@ class FarmingAnalyzer:
         mana_rest_seconds = 0.0
         burst_kills = count
         damage_per_attack = damage_clear / attacks_clear if attacks_clear > 0.0 else 0.0
+        pull = (attacks_clear / math.ceil(count / effective_targets),
+                max(member.encounter_need for member in members))
         if FarmingAnalyzer._cycles(options, damage_per_attack):
             combat_seconds = attacks_clear * options.seconds_per_attack
             overhead_seconds = max(0.0, active_clear_seconds - combat_seconds)
             active_clear_seconds, mana_rest_seconds, burst_attacks = (
                 FarmingAnalyzer._mana_cycle_timing(
-                    attacks_clear, overhead_seconds, options, damage_per_attack))
+                    attacks_clear, overhead_seconds, options, damage_per_attack, pull))
             average_attacks_kill = attacks_clear * effective_targets / count
             burst_kills = min(
                 count,
@@ -2410,7 +2473,7 @@ class FarmingAnalyzer:
             len(members) * options.seconds_per_map, options, clear_seconds,
             effective_targets,
             tuple(event for member in members for event in member.spawn_events),
-            damage_per_attack)
+            damage_per_attack, pull)
         kills_hour = expected_kills_lap * 3600.0 / expected_lap_seconds
         clears_hour = kills_hour / count
         money = sum(member.money_clear for member in members)

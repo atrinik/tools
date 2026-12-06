@@ -114,11 +114,15 @@ class SpellCliTest(unittest.TestCase):
                 "--top", "1", "--json", "--min-xp-fraction", "0", *extra]))
         return json.loads(output.getvalue())
 
-    def rejects(self, *arguments: str) -> None:
-        with patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
-            with self.assertRaises(SystemExit):
+    def rejects(self, message: str, *arguments: str) -> None:
+        """The CLI refuses ``arguments`` with ``message`` (its own check, or
+        argparse's on stderr)."""
+        errors = io.StringIO()
+        with patch("sys.stderr", errors), patch("sys.stdout", io.StringIO()):
+            with self.assertRaises(SystemExit) as raised:
                 main(["16", "--attack-delay", "1.125", "--path", r"world_1_70_-2$",
                       "--json", *arguments])
+        self.assertIn(message, f"{raised.exception.code} {errors.getvalue()}", arguments)
 
     def test_spell_hits_set_the_damage_per_cast(self):
         assumptions = self.run_cli(
@@ -152,30 +156,77 @@ class SpellCliTest(unittest.TestCase):
 
     def test_invalid_spell_inputs_are_rejected(self):
         hit = ("--damage-per-hit", "12.5")
-        self.rejects("--spell", "firestorm", *hit, "--cast-distance", "6")
-        self.rejects("--spell", "firestorm", *hit, "--cast-distance", "0")
-        self.rejects("--spell", "no such spell", *hit)
-        self.rejects("--spell", "firestorm")
-        self.rejects(*hit)
-        self.rejects("--damage-per-attack", "21", "--cast-distance", "2")
-        self.rejects("--spell", "firestorm", *hit, "--damage-per-attack", "21")
-        self.rejects("--damage-per-attack", "21", "--mana-reserve", "12")
-        self.rejects("--spell", "firestorm", *hit, "--mana-cost", "13",
+        self.rejects("cast distance 6 is outside it",
+                     "--spell", "firestorm", *hit, "--cast-distance", "6")
+        self.rejects("cast distance must be at least 1",
+                     "--spell", "firestorm", *hit, "--cast-distance", "0")
+        self.rejects("unknown spell: no such spell", "--spell", "no such spell", *hit)
+        self.rejects("--spell requires a positive --damage-per-hit", "--spell", "firestorm")
+        self.rejects("--damage-per-hit and --cast-distance require --spell", *hit)
+        self.rejects("--damage-per-hit and --cast-distance require --spell",
+                     "--damage-per-attack", "21", "--cast-distance", "2")
+        self.rejects("--spell replaces --damage-per-attack",
+                     "--spell", "firestorm", *hit, "--damage-per-attack", "21")
+        self.rejects("--mana-reserve requires mana simulation",
+                     "--damage-per-attack", "21", "--mana-reserve", "12")
+        self.rejects("mana cost plus mana reserve cannot exceed native max mana",
+                     "--spell", "firestorm", *hit, "--mana-cost", "13",
                      "--mana-regen", "1.4", "--max-mana", "20", "--mana-reserve", "12")
-        self.rejects("--damage-per-attack", "21", "--heal-amount", "17.5")
-        self.rejects("--damage-per-attack", "21", "--heal-mana", "12")
-        self.rejects("--damage-per-attack", "21", "--heal-amount", "17.5",
+        self.rejects("a heal spell requires --heal-amount, --heal-cost, and --heal-delay",
+                     "--damage-per-attack", "21", "--heal-amount", "17.5")
+        self.rejects("--heal-mana requires a heal spell",
+                     "--damage-per-attack", "21", "--heal-mana", "12")
+        self.rejects("heal amount, cost, and delay must be positive",
+                     "--damage-per-attack", "21", "--heal-amount", "17.5",
                      "--heal-cost", "0", "--heal-delay", "1")
-        self.rejects("--damage-per-attack", "21", "--health-regen", "-1")
-        self.rejects("--spell", "magic bullet", "--damage-per-hit", "30",
+        self.rejects("health regeneration cannot be negative",
+                     "--damage-per-attack", "21", "--health-regen", "-1")
+        self.rejects("magic bullet is not modelled as one",
+                     "--spell", "magic bullet", "--damage-per-hit", "30",
                      "--cast-distance", "2")
         # A heal spell needs mana for at least one cast, within the pool.
-        self.rejects("--damage-per-attack", "21", "--heal-amount", "17.5",
+        self.rejects("of at least --heal-cost",
+                     "--damage-per-attack", "21", "--heal-amount", "17.5",
                      "--heal-cost", "4", "--heal-delay", "1")
-        self.rejects("--damage-per-attack", "21", "--mana-cost", "13", "--mana-regen", "1.4",
+        self.rejects("heal mana cannot exceed native max mana",
+                     "--damage-per-attack", "21", "--mana-cost", "13", "--mana-regen", "1.4",
                      "--max-mana", "86", "--heal-amount", "17.5", "--heal-cost", "4",
                      "--heal-delay", "1", "--heal-mana", "100")
-        self.rejects("--damage-per-attack", "21", "--health-regen", "1.2", "--meditation")
+        self.rejects("--meditation requires mana simulation, or --health-regen with --max-health",
+                     "--damage-per-attack", "21", "--health-regen", "1.2", "--meditation")
+        self.rejects("--rest-health requires --health-regen and --max-health",
+                     "--damage-per-attack", "21", "--rest-health", "0.9")
+        self.rejects("rest health must be between 0 and 1",
+                     "--damage-per-attack", "21", "--max-health", "370",
+                     "--health-regen", "1.2", "--rest-health", "1.5")
+        # Numbers are finite.
+        for flag in ("--damage-per-hit", "--health-regen", "--rest-health", "--mana-reserve"):
+            self.rejects("must be a finite number", "--spell", "firestorm", *hit, flag, "nan")
+        self.rejects("must be a finite number", "--damage-per-attack", "inf")
+
+    def test_spell_attack_type_and_server_cast_time(self):
+        # Without --attack-type the effect archetype's attack (fire); with
+        # another, or a delay the server never allows, a warning.
+        payload = self.run_cli("--spell", "firestorm", "--damage-per-hit", "12.5")
+        self.assertEqual("fire", payload["assumptions"]["attack_type"])
+        self.assertFalse([w for w in payload["warnings"] if "firestorm" in w])
+        mismatch = self.run_cli("--spell", "firestorm", "--damage-per-hit", "12.5",
+                                "--attack-type", "cold")["warnings"]
+        self.assertIn("--attack-type cold differs from firestorm's fire attack", mismatch)
+        bullet = self.run_cli("--spell", "magic bullet", "--damage-per-hit", "30")
+        self.assertEqual("magic", bullet["assumptions"]["attack_type"])
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main(["16", "--attack-delay", "1.0", "--path", r"world_1_70_-2$", "--top", "1",
+                  "--json", "--min-xp-fraction", "0", "--spell", "firestorm",
+                  "--damage-per-hit", "12.5"])
+        self.assertIn("--attack-delay 1s is shorter than the server's 1.125s between "
+                      "firestorm casts", json.loads(output.getvalue())["warnings"])
+        # A projectile that bursts into a cone: the burst is not modelled.
+        meteor = self.run_cli("--spell", "meteor", "--damage-per-hit", "30")
+        self.assertEqual(1, meteor["assumptions"]["hits_per_cast"])
+        self.assertIn("meteor: its firebreath burst is not modelled; modelled as one hit "
+                      "per cast", meteor["warnings"])
 
     def test_spell_profile_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -186,13 +237,23 @@ class SpellCliTest(unittest.TestCase):
             self.assertIsNone(saved["damage_per_attack"])
             loaded = self.run_cli("--profile", str(profile))["assumptions"]
             self.assertEqual(37.5, loaded["damage_per_attack"])
+            # The command line's attack replaces the profile's, either way.
+            fixed = self.run_cli("--profile", str(profile), "--damage-per-attack", "21")
+            self.assertEqual(("", 21.0), (fixed["assumptions"]["spell"],
+                                          fixed["assumptions"]["damage_per_attack"]))
+            plain = Path(directory) / "plain.json"
+            self.run_cli("--damage-per-attack", "21", "--save-profile", str(plain))
+            storm = self.run_cli("--profile", str(plain), "--spell", "firestorm",
+                                 "--damage-per-hit", "12.5")["assumptions"]
+            self.assertEqual(("firestorm", 37.5), (storm["spell"], storm["damage_per_attack"]))
 
 
 class ManaAndHealthCycleTest(unittest.TestCase):
     analyzer = FarmingAnalyzer
 
-    def cycle(self, attacks: float, options: AnalysisOptions, damage: float = 0.0):
-        return self.analyzer._mana_cycle_timing(attacks, 0.0, options, damage)
+    def cycle(self, attacks: float, options: AnalysisOptions, damage: float = 0.0,
+              pull: tuple[float, float] = (0.0, 0.0)):
+        return self.analyzer._mana_cycle_timing(attacks, 0.0, options, damage, pull)
 
     def test_without_health_inputs_the_mana_cycle_is_unchanged(self):
         mana = options(damage_per_attack=26.0, attack_delay=1.2, mana_cost=9.0,
@@ -222,6 +283,10 @@ class ManaAndHealthCycleTest(unittest.TestCase):
         melee = options(melee_damage=50, weapon_class=40, weapon_speed=2.0,
                         player_attacks=(("slash", 100),), max_health=370.0,
                         health_regen=1.2)
+        # Exact ticks: 12 a second joins the remainder, which pays 1, 1, 1,
+        # 1, 2 points over five seconds (get_regen_amount). One 2 s swing
+        # for 12 HP regains 2 while fighting; the other 10 take 8 s.
+        self.assertEqual((2.0, 8.0, 1.0), self.cycle(1.0, melee, damage=12.0))
         active, rest, burst = self.cycle(6.0, melee, damage=10.0)
         self.assertEqual(12.0, active)
         self.assertEqual(6.0, burst)
@@ -232,6 +297,44 @@ class ManaAndHealthCycleTest(unittest.TestCase):
         self.assertLess(meditating, rest / 2.0)
         self.assertEqual((12.0, 0.0, 6.0), self.cycle(6.0, melee))
         self.assertTrue(math.isinf(self.cycle(6.0, melee, damage=370.0)[1]))
+
+    def test_health_tick_pays_whole_points_and_drops_the_remainder_at_full(self):
+        tick = self.analyzer._health_tick
+        self.assertEqual((369.0, 2), tick(368.0, 370.0, 0, 12, 8))
+        self.assertEqual((370.0, 0), tick(368.0, 370.0, 8, 12, 8))
+        # At full health nothing accrues and the remainder is dropped.
+        self.assertEqual((370.0, 0), tick(370.0, 370.0, 8, 12, 8))
+        # From MAX_TICKS x 10 up, a point a tick spreads the second's regen.
+        self.assertEqual((301.0, 100), tick(300.0, 370.0, 0, 110, 8))
+        self.assertEqual((302.0, 90), tick(301.0, 370.0, 100, 0, 8))
+
+    def test_a_mana_rest_waits_for_full_health(self):
+        # 10 SP/s refills the 13 SP cast in about a second, but the 12 HP
+        # each cast costs takes about 10 s at 1.2 HP/s: the rest lasts that.
+        fast = options(damage_per_attack=20.0, attack_delay=1.0, mana_cost=13.0,
+                       mana_regen=10.0, max_mana=13.0, max_health=370.0, health_regen=1.2)
+        self.assertEqual((2.0, 18.0, 1.0), self.cycle(2.0, fast, damage=12.0))
+        self.assertEqual((2.0, 1.375, 1.0),
+                         self.cycle(2.0, replace(fast, health_regen=0.0), damage=12.0))
+
+    def test_rest_health_rests_before_a_pull_that_would_go_below_it(self):
+        melee = options(melee_damage=50, weapon_class=40, weapon_speed=2.0,
+                        player_attacks=(("slash", 100),), max_health=100.0,
+                        health_regen=1.2, meditation=True)
+        # Two attacks a pull, 10 HP each: by default she pulls down to 20 HP.
+        _active, base_rest, base_burst = self.cycle(8.0, melee, damage=10.0)
+        self.assertEqual(8.0, base_burst)
+        floored = replace(melee, rest_health=0.75)
+        _active, rest, burst = self.cycle(8.0, floored, damage=10.0, pull=(2.0, 0.0))
+        # 100 -> 80 -> 60 would end under 75: she rests after one pull.
+        self.assertEqual(2.0, burst)
+        self.assertGreater(rest, base_rest)
+        # A pull need above the share sets the floor (85: rest after every pull
+        # that ends under it), and a full bar always starts a pull.
+        self.assertEqual(2.0, self.cycle(8.0, floored, damage=10.0, pull=(2.0, 85.0))[2])
+        self.assertEqual(2.0, self.cycle(8.0, floored, damage=10.0, pull=(2.0, 500.0))[2])
+        self.assertEqual(self.cycle(8.0, melee, damage=10.0),
+                         self.cycle(8.0, melee, damage=10.0, pull=(2.0, 85.0)))
 
     def test_health_rests_mid_clear_when_the_bar_runs_out(self):
         melee = options(melee_damage=50, weapon_class=40, weapon_speed=2.0,
@@ -318,6 +421,21 @@ class FirestormSpotTest(unittest.TestCase):
         unhurt = self.analyze(path, fragile)
         self.assertGreater(hurt.mana_rest_seconds, unhurt.mana_rest_seconds)
         self.assertLess(hurt.xp_hour, unhurt.xp_hour)
+
+    def test_rest_health_uses_the_spots_pull_need(self):
+        path = OLD_OUTPOST / "old_outpost_a_0202"
+        # Melee with a weak AC: health binds the rests.
+        fragile = options(melee_damage=90, weapon_class=48, weapon_speed=3.0,
+                          player_attacks=(("slash", 100),), attack_type="slash",
+                          max_health=370.0, player_ac=40, health_regen=1.2,
+                          meditation=True)
+        plain = self.analyze(path, fragile)
+        careful = self.analyze(path, replace(fragile, rest_health=0.95))
+        self.assertGreater(plain.encounter_need, 0.0)
+        self.assertGreater(careful.mana_rest_seconds, plain.mana_rest_seconds)
+        self.assertLess(careful.xp_hour, plain.xp_hour)
+        # The encounter fields are the same model's, built once.
+        self.assertEqual(plain.encounter_need, careful.encounter_need)
 
     def test_route_timing_keeps_the_health_rest(self):
         # With --character-speed, route timing recomputes every lap: the

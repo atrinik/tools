@@ -140,6 +140,11 @@ class SpellModel:
     # Share of a cast's damage that the other monsters of an AoE pull take
     # relative to the target: they stand one ring further back on average.
     extra_target_share: float
+    # The effect archetype's attack type (the analyzer's names; "" when it
+    # has none it models) and the server ticks a cast holds the action
+    # timer: the casting skill's time plus the spell's (request.c).
+    attack: str = ""
+    cast_ticks: int = 0
 
 
 def spell_model(entry: SpellEntry, cone: bool, cast_distance: int | None) -> SpellModel:
@@ -171,6 +176,16 @@ class RegenConstants:
     sp_rate: float = 1200.0
     modifier: float = 10.0
     modifier_max: float = 10.0
+
+
+def read_skill_time(server_root: Path, skill: str = "wizardry spells") -> int | None:
+    """A skill's action time in ticks from ``include/skillist.h``, or None."""
+    path = server_root / "include" / "skillist.h"
+    if not path.is_file():
+        return None
+    match = re.search(rf'"{re.escape(skill)}"\s*,\s*[^,]+,\s*(\d+)\s*\}}',
+                      path.read_text(errors="replace"))
+    return int(match.group(1)) if match else None
 
 
 def read_regen_constants(server_root: Path) -> tuple[RegenConstants, bool]:

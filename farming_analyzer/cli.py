@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -22,6 +23,17 @@ from .presentation import (
 SCHEMA_VERSION = 2
 
 
+def finite_float(text: str) -> float:
+    """A float argument that is a finite number (no nan or inf)."""
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid number: {text!r}") from exc
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number: {text!r}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("level", type=int, help="combat skill level used by calc_skill_exp")
@@ -32,40 +44,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--top", type=int, default=20, help="number of ranked maps to print")
     parser.add_argument("--time", type=parse_time, default=parse_time("12:00"), metavar="HH:MM",
                         help="in-game time used for scheduled spawns (default: 12:00)")
-    parser.add_argument("--damage-per-attack", type=float,
+    parser.add_argument("--damage-per-attack", type=finite_float,
                         help="effective damage per attack/cast after accuracy; requires --attack-delay")
     parser.add_argument("--spell", metavar="NAME",
                         help="server spell cast every --attack-delay (include/spellist.h name, "
                              "for example firestorm); a cone hits each monster several times "
                              "per cast by its ring; requires --damage-per-hit")
-    parser.add_argument("--damage-per-hit", type=float,
+    parser.add_argument("--damage-per-hit", type=finite_float,
                         help="mean damage of one hit of --spell, before monster protection")
     parser.add_argument("--cast-distance", type=int,
                         help="tiles from the caster to the target when a cone --spell is cast "
                              "(default: the farthest ring that still takes the most hits)")
     parser.add_argument("--targets-per-attack", type=int, default=1,
                         help="average monsters damaged by each attack (default: 1)")
-    parser.add_argument("--mana-cost", type=float,
+    parser.add_argument("--mana-cost", type=finite_float,
                         help="mana spent per attack; enables the mana/rest model")
-    parser.add_argument("--attack-delay", type=float,
+    parser.add_argument("--attack-delay", type=finite_float,
                         help="seconds between attacks or spell casts while fighting")
-    parser.add_argument("--mana-regen", type=float,
+    parser.add_argument("--mana-regen", type=finite_float,
                         help="mana regenerated per second, including while resting")
-    parser.add_argument("--max-mana", type=float,
+    parser.add_argument("--max-mana", type=finite_float,
                         help="character mana available at the start of a burst")
-    parser.add_argument("--mana-crystal", type=float, default=0.0,
+    parser.add_argument("--mana-crystal", type=finite_float, default=0.0,
                         help="extra mana stored in a full mana crystal (default: 0)")
-    parser.add_argument("--mana-reserve", type=float, default=0.0,
+    parser.add_argument("--mana-reserve", type=finite_float, default=0.0,
                         help="native mana attacks never spend, kept for heals (default: 0)")
+    parser.add_argument("--rest-health", type=finite_float, default=0.0,
+                        help="with --health-regen, rest before a pull that would leave less "
+                             "than this share of health or the spot's pull need (default: 0)")
     parser.add_argument("--meditation", action="store_true",
                         help="apply the server's Meditation regen ramp while resting")
-    parser.add_argument("--meditation-delay", type=float, default=0.0,
+    parser.add_argument("--meditation-delay", type=finite_float, default=0.0,
                         help="seconds after the last cast during which combat keeps Meditation at 1x")
     parser.add_argument("--melee-damage", type=int,
                         help="final character-sheet melee DAM; enables melee simulation")
     parser.add_argument("--weapon-class", type=int,
                         help="final character-sheet melee WC; enables melee simulation")
-    parser.add_argument("--weapon-speed", type=float,
+    parser.add_argument("--weapon-speed", type=finite_float,
                         help="character-sheet melee weapon speed in seconds per swing")
     parser.add_argument("--weapon-class-range", type=int, default=20,
                         help="server melee WC roll range (default: 20)")
@@ -74,9 +89,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="outgoing attack-type percentage; may be repeated")
     parser.add_argument("--character-level", type=int,
                         help="character level used for incoming monster damage (default: level)")
-    parser.add_argument("--max-health", type=float,
+    parser.add_argument("--max-health", type=finite_float,
                         help="full character HP used for route-survival scoring")
-    parser.add_argument("--character-speed", type=float,
+    parser.add_argument("--character-speed", type=finite_float,
                         help="movement speed displayed by the client (for example 1.03)")
     parser.add_argument("--player-ac", type=int,
                         help="player AC used for monster hit chance (default: character level)")
@@ -84,15 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
                         default=[], metavar="TYPE=PERCENT",
                         help="player protection used for incoming damage; may be repeated")
     parser.add_argument("--attack-type", choices=("physical_average",) + ATTACK_TYPES,
-                        default="physical_average",
+                        default=None,
                         help="fixed-damage protection or default simulated melee attack type")
-    parser.add_argument("--seconds-per-kill", type=float, default=2.0,
+    parser.add_argument("--seconds-per-kill", type=finite_float, default=2.0,
                         help="movement/targeting/looting allowance per spawn location")
-    parser.add_argument("--seconds-per-map", type=float, default=10.0,
+    parser.add_argument("--seconds-per-map", type=finite_float, default=10.0,
                         help="fixed traversal overhead for each clear")
-    parser.add_argument("--shop-sell-fraction", type=float, default=0.20)
+    parser.add_argument("--shop-sell-fraction", type=finite_float, default=0.20)
     parser.add_argument("--min-spawns", type=int, default=3)
-    parser.add_argument("--min-xp-fraction", type=float, default=0.35,
+    parser.add_argument("--min-xp-fraction", type=finite_float, default=0.35,
                         help="minimum average XP/kill as a fraction of the kill cap")
     parser.add_argument("--max-level-gap", type=int, default=5,
                         help="exclude if a monster exceeds max(skill, character level)+gap")
@@ -108,9 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ignore-maneuverability", dest="model_maneuverability",
                         action="store_false",
                         help="report terrain spaciousness but do not reduce achievable AoE targets")
-    parser.add_argument("--min-maneuverability", type=float, default=0.0,
+    parser.add_argument("--min-maneuverability", type=finite_float, default=0.0,
                         help="exclude locations below this terrain score from 0 to 1")
-    parser.add_argument("--passive-pull-efficiency", type=float, default=0.20,
+    parser.add_argument("--passive-pull-efficiency", type=finite_float, default=0.20,
                         help="relative AoE-pull contribution of unaggressive mobs from 0 to 1 (default: 0.20)")
     parser.add_argument("--ranking", choices=("balanced", "xp", "money", "loot", "safety",
                                                "maneuverability", "all"),
@@ -121,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="monster-level tier width used to group candidates (default: 10)")
     parser.add_argument("--explain-rejected", action="store_true",
                         help="report why candidate maps were excluded")
-    parser.add_argument("--simulate-hours", type=float, default=0.0,
+    parser.add_argument("--simulate-hours", type=finite_float, default=0.0,
                         help="simulate training and rerank whenever the skill levels")
     parser.add_argument("--skill-xp", type=int,
                         help="current absolute skill XP for training simulation")
@@ -143,26 +158,26 @@ def build_parser() -> argparse.ArgumentParser:
                              "and spot (default: 16)")
     parser.add_argument("--approach-origins-only", action="store_true",
                         help="use only --approach-origin maps as origins, not surface tiles or savebeds")
-    parser.add_argument("--unreachable-approach-safety", type=float, metavar="SAFETY",
+    parser.add_argument("--unreachable-approach-safety", type=finite_float, metavar="SAFETY",
                         help="cap safety (0..1) of spots with no authored approach; default: no cap")
     parser.add_argument("--ignore-approach", dest="model_approach", action="store_false",
                         help="score only the spot's own maps, not the maps crossed to reach it")
     parser.add_argument("--combat-style", choices=STYLE_NAMES, default="",
                         help="character's combat style; makes the encounter model part of "
                              "safety_score (default: report it without changing safety)")
-    parser.add_argument("--healing-per-second", type=float, default=0.0,
+    parser.add_argument("--healing-per-second", type=finite_float, default=0.0,
                         help="HP healed per second while fighting, for encounter safety (default: 0)")
-    parser.add_argument("--health-regen", type=float, default=0.0,
+    parser.add_argument("--health-regen", type=finite_float, default=0.0,
                         help="base HP regenerated per second as the client shows it; heals in "
                              "fights and, with --max-health, adds health to the rest cycle "
                              "(default: 0)")
-    parser.add_argument("--heal-amount", type=float,
+    parser.add_argument("--heal-amount", type=finite_float,
                         help="mean HP one cast of the character's heal spell restores")
-    parser.add_argument("--heal-cost", type=float,
+    parser.add_argument("--heal-cost", type=finite_float,
                         help="mana one heal cast costs")
-    parser.add_argument("--heal-delay", type=float,
+    parser.add_argument("--heal-delay", type=finite_float,
                         help="seconds of the shared action timer one heal cast takes")
-    parser.add_argument("--heal-mana", type=float,
+    parser.add_argument("--heal-mana", type=finite_float,
                         help="mana one pull may spend on heals (default: --mana-reserve)")
     parser.add_argument("--kite-distance", type=int, default=4,
                         help="tiles a kiting style moves around its pull square (default: 4)")
@@ -225,6 +240,14 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("profile must contain a JSON object")
         parser.set_defaults(**profile_defaults)
     args = parser.parse_args(raw_argv)
+    if profile_args.profile is not None:
+        # A flag on the command line replaces its profile counterpart: a
+        # saved --spell profile can rank a fixed-damage attack and back.
+        given = {argument.split("=", 1)[0] for argument in raw_argv}
+        if given & {"--spell", "--damage-per-hit"} and "--damage-per-attack" not in given:
+            args.damage_per_attack = None
+        if "--damage-per-attack" in given and not given & {"--spell", "--damage-per-hit"}:
+            args.spell = args.damage_per_hit = args.cast_distance = None
     analyzer = FarmingAnalyzer(args.content_root, args.server_root)
     maximum_level = min(len(analyzer.experience.level_exp) - 1,
                         len(analyzer.experience.new_levels) - 2)
@@ -258,7 +281,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.cast_distance is not None and not spell.cone:
             raise SystemExit(
                 f"--cast-distance applies to cone spells; {spell.name} is not modelled as one")
+        if args.attack_type is None:
+            args.attack_type = spell.attack or "physical_average"
+        elif spell.attack and args.attack_type != spell.attack:
+            analyzer.source_warnings.add(
+                f"--attack-type {args.attack_type} differs from {spell.name}'s "
+                f"{spell.attack} attack")
+        minimum = spell.cast_ticks * analyzer.tick_seconds
+        if args.attack_delay is not None and args.attack_delay + 1e-9 < minimum:
+            analyzer.source_warnings.add(
+                f"--attack-delay {args.attack_delay:g}s is shorter than the server's "
+                f"{minimum:g}s between {spell.name} casts")
         damage_per_attack = args.damage_per_hit * spell.hits_per_cast
+    if args.attack_type is None:
+        args.attack_type = "physical_average"
     if simulate_melee and damage_per_attack is not None:
         raise SystemExit("fixed damage inputs cannot be combined with melee simulation stats")
     if not simulate_melee and (damage_per_attack is None or args.attack_delay is None):
@@ -309,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("mana cost plus mana reserve cannot exceed native max mana")
     if args.health_regen < 0.0:
         raise SystemExit("health regeneration cannot be negative")
+    if not 0.0 <= args.rest_health <= 1.0:
+        raise SystemExit("rest health must be between 0 and 1")
+    if args.rest_health and not (args.health_regen > 0.0 and args.max_health is not None):
+        raise SystemExit("--rest-health requires --health-regen and --max-health")
     heal_values = (args.heal_amount, args.heal_cost, args.heal_delay)
     if any(value is not None for value in heal_values) and not all(
             value is not None for value in heal_values):
@@ -440,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         hits_per_cast=spell.hits_per_cast if spell is not None else 1,
         extra_target_share=spell.extra_target_share if spell is not None else 1.0,
         mana_reserve=args.mana_reserve,
+        rest_health=args.rest_health,
         health_regen=args.health_regen,
         heal_amount=args.heal_amount or 0.0,
         heal_cost=args.heal_cost or 0.0,
