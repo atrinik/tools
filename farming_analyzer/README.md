@@ -865,7 +865,8 @@ Meditation clock), so the encounter model's healing is
 `--heal-delay` describe the character's heal spell: its mean HP, its mana and
 the seconds of the action timer it shares with attacks. A pull can pay
 `--heal-mana / --heal-cost` heals (default `--mana-reserve`; it must pay at
-least one heal and, with mana simulation, fit in `--max-mana`). The encounter
+least one heal and, with mana simulation, fit in `--max-mana`; heal mana above
+the reserve is optimistic, since the rest cycle never charges heals). The encounter
 model casts them on the way down to a pull's health trough: each restores its
 amount while the pack keeps hitting for the heal's delay and no kill
 progresses, so each gains `amount - incoming DPS x delay`, and a heal that

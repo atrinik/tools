@@ -256,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
         if args.cast_distance is not None and not spell.cone:
-            raise SystemExit(f"--cast-distance applies to cone spells; {spell.name} is not one")
+            raise SystemExit(
+                f"--cast-distance applies to cone spells; {spell.name} is not modelled as one")
         damage_per_attack = args.damage_per_hit * spell.hits_per_cast
     if simulate_melee and damage_per_attack is not None:
         raise SystemExit("fixed damage inputs cannot be combined with melee simulation stats")

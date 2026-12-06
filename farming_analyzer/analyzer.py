@@ -192,8 +192,9 @@ class FarmingAnalyzer:
         arch = self.archetypes.get(entry.archetype)
         if arch is None:
             self.source_warnings.add(
-                f"{entry.name}: cast archetype {entry.archetype or '(none)'} not found "
-                "in content; modelled as one hit per cast")
+                f"{entry.name}: " + (f"cast archetype {entry.archetype} not found in content"
+                                     if entry.archetype else "no cast archetype") +
+                "; modelled as one hit per cast")
         attrs = (arch or {}).get("attrs", {})
         cone = _integer(attrs.get("type")) == CONE_TYPE
         if cone and attrs.get("race"):
