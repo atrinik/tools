@@ -248,6 +248,42 @@ class AnalysisOptions:
     healing_per_second: float = 0.0
     kite_distance: int = 4
     model_encounters: bool = True
+    # Server spell model (spells.py, --spell): the spell, the mean damage of
+    # one of its hits, the tiles to its target when cast, the hits a cast
+    # lands there (damage_per_attack is damage_per_hit x hits_per_cast), and
+    # the share of that damage an AoE pull's other monsters take.
+    spell: str = ""
+    damage_per_hit: float = 0.0
+    cast_distance: int = 0
+    hits_per_cast: int = 1
+    extra_target_share: float = 1.0
+    # Native mana that attacks never spend (kept for heals).
+    mana_reserve: float = 0.0
+    # Health: base regeneration per second as the client displays it (0
+    # leaves health out of the rest cycle), and a heal spell: HP per cast,
+    # mana per cast, seconds of the action timer per cast, and the mana a
+    # pull may spend on heals.
+    health_regen: float = 0.0
+    heal_amount: float = 0.0
+    heal_cost: float = 0.0
+    heal_delay: float = 0.0
+    heal_mana: float = 0.0
+    # include/player.h regeneration constants (spells.RegenConstants).
+    regen_hp_rate: float = 2000.0
+    regen_sp_rate: float = 1200.0
+    regen_modifier: float = 10.0
+    regen_modifier_max: float = 10.0
+
+    @property
+    def heal_casts(self) -> int:
+        """Heal casts one pull can pay for from ``heal_mana``."""
+        if self.heal_amount <= 0.0 or self.heal_cost <= 0.0:
+            return 0
+        return int(self.heal_mana // self.heal_cost)
+
+    @property
+    def simulate_health(self) -> bool:
+        return self.health_regen > 0.0 and self.max_health > 0.0
 
     @property
     def simulate_melee(self) -> bool:
@@ -265,6 +301,15 @@ class AnalysisOptions:
     @property
     def attack_rate(self) -> float:
         return 1.0 / self.attack_delay if self.attack_delay > 0.0 else 0.0
+
+    @property
+    def seconds_per_attack(self) -> float:
+        """Seconds per paid attack: the cast or attack delay, else the swing."""
+        if self.attack_delay > 0.0:
+            return self.attack_delay
+        if self.simulate_melee and self.weapon_speed:
+            return float(self.weapon_speed)
+        return 0.0
 
     @property
     def stored_mana(self) -> float:

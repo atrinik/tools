@@ -11,6 +11,7 @@ from typing import Iterable
 
 from .config import (
     ABILITY_TYPE,
+    CONE_TYPE,
     CONSUMABLE_TYPES,
     EXIT_TYPE,
     GEAR_TYPES,
@@ -28,6 +29,13 @@ from .config import (
 )
 from . import encounter as enc
 from .experience import ExperienceModel
+from .spells import (
+    SpellEntry,
+    SpellModel,
+    read_regen_constants,
+    read_spell_entries,
+    spell_model,
+)
 from .models import (
     AnalysisOptions,
     CompetitorProfile,
@@ -153,6 +161,36 @@ class FarmingAnalyzer:
         self._encounter_spawn_cache: dict[
             tuple[str, bool], tuple[list[SpawnProfile], list[CompetitorProfile]]] = {}
         self.rejections: list[tuple[str, str]] = []
+        self._spell_entries: dict[str, SpellEntry] | None = None
+        # include/player.h regeneration constants (server defaults if absent).
+        self.regen_constants, complete = read_regen_constants(self.server_root)
+        if not complete:
+            self.source_warnings.add(
+                "include/player.h PLAYER_REGEN_* constants not found: server "
+                "defaults are used for regeneration and Meditation")
+
+    def spell_entries(self) -> dict[str, SpellEntry]:
+        """The server's spell table by case-folded name (spells.py)."""
+        if self._spell_entries is None:
+            self._spell_entries = read_spell_entries(self.server_root)
+        return self._spell_entries
+
+    def resolve_spell(self, name: str, cast_distance: int | None = None) -> SpellModel:
+        """The hits one cast of ``name`` lands at ``cast_distance``.
+
+        A spell whose archetype is a ``CONE`` (type 88) hits each ring
+        several times (spells.cone_hits); any other spell hits once. Raises
+        ValueError for an unknown spell, a missing table or a distance
+        outside the cone.
+        """
+        entries = self.spell_entries()
+        if not entries:
+            raise ValueError("include/spellist.h spells[] not found")
+        entry = entries.get(name.strip().casefold())
+        if entry is None:
+            raise ValueError(f"unknown spell: {name}")
+        attrs = self.archetypes.get(entry.archetype, {}).get("attrs", {})
+        return spell_model(entry, _integer(attrs.get("type")) == CONE_TYPE, cast_distance)
 
     def _load_npc_factions(self) -> set[str]:
         """Resolve authored faction ancestry rooted at the global NPC faction."""
@@ -251,32 +289,66 @@ class FarmingAnalyzer:
 
     @staticmethod
     def _mana_cycle_timing(attacks: float, overhead_seconds: float,
-                           options: AnalysisOptions) -> tuple[float, float, float]:
-        """Simulate casts, native mana, crystal transfers, and regeneration.
+                           options: AnalysisOptions,
+                           damage_per_attack: float = 0.0) -> tuple[float, float, float]:
+        """Simulate attacks, native mana, crystal transfers, health and regeneration.
 
-        The state starts and ends with both pools full, making the returned
+        The state starts and ends with every pool full, making the returned
         duration sustainable across repeated patrols. Regeneration follows
-        the server's eight-tick remainder mechanism. Crystal recharging is
-        performed optimally during explicit rest only: native mana must be
-        full and each application transfers at most half of it.
+        the server's eight-tick remainder mechanism
+        (``player_do_some_living()`` and ``get_regen_amount()`` in
+        ``types/player.c``). Crystal recharging is performed optimally during
+        explicit rest only: native mana must be full and each application
+        transfers at most half of it. Attacks never spend the last
+        ``mana_reserve`` native mana.
+
+        With ``--health-regen`` and ``--max-health``, each paid attack also
+        costs ``damage_per_attack`` health (the clear's expected incoming
+        damage spread over its attacks), health regenerates on the same ticks
+        and Meditation clock as mana, and a rest lasts until health is full
+        too. The character rests only when the next attack cannot be paid:
+        out of mana, or with too little health to survive its expected
+        damage. Heal spells are a safety reserve for the encounter model and
+        are not cast here.
         """
         attacks = max(0.0, attacks)
-        active_seconds = attacks * options.attack_delay + overhead_seconds
-        if not options.simulate_mana or attacks <= 0.0:
+        unit_seconds = options.seconds_per_attack
+        active_seconds = attacks * unit_seconds + overhead_seconds
+        mana = options.simulate_mana
+        health = (options.simulate_health and unit_seconds > 0.0 and
+                  0.0 < damage_per_attack)
+        if (not mana and not health) or attacks <= 0.0:
             return active_seconds, 0.0, attacks
-        if (options.mana_cost > options.max_mana or
-                (options.mana_crystal > 0.0 and options.max_mana < 2.0)):
+        if mana and (options.mana_cost + options.mana_reserve > options.max_mana or
+                     (options.mana_crystal > 0.0 and options.max_mana < 2.0)):
+            return active_seconds, math.inf, 0.0
+        if health and (not math.isfinite(damage_per_attack) or
+                       damage_per_attack >= options.max_health):
+            # One attack's expected exposure empties the health bar.
             return active_seconds, math.inf, 0.0
 
         tick = options.server_tick_seconds
         ticks_second = max(1, round(1.0 / tick))
-        base_regen_value = max(1, round(options.mana_regen * 10.0))
-        # Invert get_regen_value() for the displayed base value. This lets the
-        # Meditation multiplier pass through the same affine conversion.
-        base_regen_speed = max(20.0, 15.0 * base_regen_value - 10.0)
-        native = options.max_mana
-        crystal = options.mana_crystal
+
+        def base_speed(displayed: float, rate: float) -> float:
+            # Invert get_regen_value(speed, rate) = MAX_TICKS * 10 *
+            # (max(speed, 20) + 10) / rate for the displayed base value. This
+            # lets the Meditation multiplier pass through the same conversion.
+            value = max(1, round(displayed * 10.0))
+            return max(20.0, rate / (ticks_second * 10.0) * value - 10.0)
+
+        sp_scale = options.regen_sp_rate / (ticks_second * 10.0)
+        hp_scale = options.regen_hp_rate / (ticks_second * 10.0)
+        sp_speed = base_speed(options.mana_regen, options.regen_sp_rate) if mana else 0.0
+        hp_speed = base_speed(options.health_regen, options.regen_hp_rate) if health else 0.0
+        max_mana = options.max_mana if mana else 0.0
+        max_crystal = options.mana_crystal if mana else 0.0
+        max_health = options.max_health if health else 0.0
+        native = max_mana
+        crystal = max_crystal
+        hp = max_health
         remainder = 0
+        hp_remainder = 0
         tick_phase = 0
         tick_credit = 0.0
         since_combat = 0.0
@@ -288,16 +360,24 @@ class FarmingAnalyzer:
 
         def recharge_crystal() -> None:
             nonlocal native, crystal
-            if native + 1e-9 < options.max_mana or crystal >= options.mana_crystal:
+            if native + 1e-9 < max_mana or crystal >= max_crystal:
                 return
-            transfer = min(options.mana_crystal - crystal, math.floor(native / 2.0))
+            transfer = min(max_crystal - crystal, math.floor(native / 2.0))
             native -= transfer
             crystal += transfer
 
+        def regenerated(pool_remainder: int) -> tuple[int, int]:
+            add = 0
+            if pool_remainder >= ticks_second * 10:
+                add = int(pool_remainder / (ticks_second * 10))
+            elif pool_remainder >= 10:
+                add = int(pool_remainder / 10)
+            return add, pool_remainder - add * 10
+
         def advance(duration: float, *, resting: bool) -> None:
-            nonlocal native, crystal, remainder, tick_phase, tick_credit
-            nonlocal since_combat, rest_seconds
-            if resting:
+            nonlocal native, crystal, hp, remainder, hp_remainder, tick_phase
+            nonlocal tick_credit, since_combat, rest_seconds
+            if resting and mana:
                 recharge_crystal()
             tick_credit += duration
             steps = max(0, math.floor(tick_credit / tick + 1e-9))
@@ -306,54 +386,73 @@ class FarmingAnalyzer:
                 since_combat += tick
                 tick_phase = (tick_phase + 1) % ticks_second
                 effective_out = max(0.0, since_combat - options.meditation_delay)
-                modifier = (min(10.0, 1.0 + effective_out / 10.0)
+                modifier = (min(options.regen_modifier_max,
+                                1.0 + effective_out / options.regen_modifier)
                             if options.meditation else 1.0)
-                regen_value = int((base_regen_speed * modifier + 10.0) / 15.0)
-                if tick_phase == 0:
-                    remainder += regen_value
-                add = 0
-                if remainder >= ticks_second * 10:
-                    add = int(remainder / (ticks_second * 10))
-                elif remainder >= 10:
-                    add = int(remainder / 10)
-                if add:
-                    remainder -= add * 10
-                    native = min(options.max_mana, native + add)
+                if mana:
+                    if tick_phase == 0:
+                        remainder += int((sp_speed * modifier + 10.0) / sp_scale)
+                    add, remainder = regenerated(remainder)
+                    if add:
+                        native = min(max_mana, native + add)
+                if health:
+                    # The server regenerates health only below the maximum
+                    # and drops the remainder at full health.
+                    if hp + 1e-9 < max_health:
+                        if tick_phase == 0:
+                            hp_remainder += int((hp_speed * modifier + 10.0) / hp_scale)
+                        add, hp_remainder = regenerated(hp_remainder)
+                        if add:
+                            hp = min(max_health, hp + add)
+                    else:
+                        hp_remainder = 0
                 if resting:
-                    recharge_crystal()
+                    if mana:
+                        recharge_crystal()
                     rest_seconds += tick
+
+        def rested() -> bool:
+            return not (native + 1e-9 < max_mana or crystal + 1e-9 < max_crystal or
+                        hp + 1e-9 < max_health)
 
         remaining = attacks
         while remaining > 1e-9:
             unit = min(1.0, remaining)
-            cost = options.mana_cost * unit
-            if native + 1e-9 < cost and crystal > 0.0:
-                transfer = min(options.max_mana - native, crystal)
+            cost = options.mana_cost * unit if mana else 0.0
+            damage = damage_per_attack * unit if health else 0.0
+            if mana and native + 1e-9 < cost + options.mana_reserve and crystal > 0.0:
+                transfer = min(max_mana - native, crystal)
                 native += transfer
                 crystal -= transfer
-            if native + 1e-9 < cost:
+            if ((mana and native + 1e-9 < cost + options.mana_reserve) or
+                    (health and hp - damage <= 0.0)):
                 if refills == 0:
                     first_burst = attacks_done
                 refills += 1
-                while (native + 1e-9 < options.max_mana or
-                       crystal + 1e-9 < options.mana_crystal):
+                while not rested():
                     advance(tick, resting=True)
                 continue
             native -= cost
+            hp -= damage
             attacks_done += unit
             remaining -= unit
             since_combat = 0.0
-            advance((options.attack_delay + overhead_attack) * unit, resting=False)
+            advance((unit_seconds + overhead_attack) * unit, resting=False)
 
         # Restore the exact starting state before the next patrol cycle.
-        if (native + 1e-9 < options.max_mana or
-                crystal + 1e-9 < options.mana_crystal):
+        if not rested():
             if refills == 0:
                 first_burst = attacks_done
-            while (native + 1e-9 < options.max_mana or
-                   crystal + 1e-9 < options.mana_crystal):
+            while not rested():
                 advance(tick, resting=True)
         return active_seconds, rest_seconds, first_burst
+
+    @staticmethod
+    def _cycles(options: AnalysisOptions, damage_per_attack: float) -> bool:
+        """Whether laps run through the mana and health rest cycle."""
+        return options.simulate_mana or (
+            options.simulate_health and options.seconds_per_attack > 0.0 and
+            0.0 < damage_per_attack and math.isfinite(damage_per_attack))
 
     @staticmethod
     def _patrol_estimate(count: float, respawn_seconds: float,
@@ -361,7 +460,8 @@ class FarmingAnalyzer:
                          fixed_overhead: float, options: AnalysisOptions,
                          initial_seconds: float,
                          effective_targets: float | None = None,
-                         spawn_events: tuple[tuple[float, float], ...] = ()) -> tuple[float, float]:
+                         spawn_events: tuple[tuple[float, float], ...] = (),
+                         damage_per_attack: float = 0.0) -> tuple[float, float]:
         """Solve the steady-state revisit interval for a farming patrol.
 
         A spawned monster remains available until the next visit. Mirror the
@@ -369,7 +469,9 @@ class FarmingAnalyzer:
         every spawn, including fractional phase averaged across independently
         scheduled points. The
         expected population changes the following lap's duration and mana
-        rests, so solve those quantities together.
+        and health rests, so solve those quantities together.
+        ``damage_per_attack`` is the health one paid attack costs
+        (_mana_cycle_timing).
         """
         if count <= 0.0 or not math.isfinite(respawn_seconds):
             return 0.0, max(initial_seconds, 0.001)
@@ -408,10 +510,10 @@ class FarmingAnalyzer:
             # Every spawn location still needs to be reached and inspected
             # when empty. Keep the full route overhead while scaling only
             # combat and mana consumption by the population actually ready.
-            if options.simulate_mana:
-                attacks = combat / options.attack_delay
+            if FarmingAnalyzer._cycles(options, damage_per_attack):
+                attacks = combat / options.seconds_per_attack
                 active, rest, _burst = FarmingAnalyzer._mana_cycle_timing(
-                    attacks, route_overhead, options)
+                    attacks, route_overhead, options, damage_per_attack)
             else:
                 active = route_overhead + combat
                 rest = 0.0
@@ -1954,10 +2056,15 @@ class FarmingAnalyzer:
         """
         profile = enc.style_profiles(options.kite_distance)[
             style or options.combat_style or "melee"]
+        # In a fight the character regenerates at the base rate (every hit
+        # and cast resets the Meditation clock) and can cast its heal spell
+        # from the mana it keeps for heals.
         return enc.EncounterOptions(
-            profile, options.healing_per_second,
+            profile, options.healing_per_second + options.health_regen,
             (options.character_speed or DEFAULT_CHARACTER_SPEED) / self.tick_seconds,
-            max(1.0, aoe_targets if aoe_targets is not None else options.targets_per_attack))
+            max(1.0, aoe_targets if aoe_targets is not None else options.targets_per_attack),
+            heal_amount=options.heal_amount, heal_delay=options.heal_delay,
+            heal_casts=options.heal_casts)
 
     def _apply_encounter(self, result: MapResult, key: str, spawns: list[SpawnProfile],
                          options: AnalysisOptions) -> None:
@@ -2107,6 +2214,12 @@ class FarmingAnalyzer:
             # considered sustainable.
             effective_targets = 1.0 + (
                 effective_targets - 1.0) * aoe_pullability
+        if effective_targets > 1.0 and options.extra_target_share < 1.0:
+            # A cone hits the pull's other monsters fewer times than its
+            # target: they stand one ring further back on average
+            # (spells.spell_model).
+            effective_targets = 1.0 + (
+                effective_targets - 1.0) * options.extra_target_share
         detected_reward_fraction, contested_spawns = self._contention(
             spawns, competitors)
         reward_fraction = (detected_reward_fraction
@@ -2133,9 +2246,15 @@ class FarmingAnalyzer:
         mana_spent = attacks_clear * options.mana_cost if options.simulate_mana else 0.0
         mana_rest_seconds = 0.0
         burst_kills = count
-        if options.simulate_mana:
+        # The clear's incoming damage is the same whether its monsters die
+        # one at a time or together (an AoE pack hits for a shorter, shared
+        # fight), so spread it over the paid attacks.
+        damage_per_attack = (damage_clear / attacks_clear
+                             if attacks_clear > 0.0 else 0.0)
+        if self._cycles(options, damage_per_attack):
             active_clear_seconds, mana_rest_seconds, burst_attacks = (
-                self._mana_cycle_timing(attacks_clear, overhead_seconds, options))
+                self._mana_cycle_timing(attacks_clear, overhead_seconds, options,
+                                        damage_per_attack))
             average_attacks_kill = single_target_attacks / count
             completed_groups = math.floor(
                 burst_attacks / max(average_attacks_kill, 0.001))
@@ -2148,7 +2267,8 @@ class FarmingAnalyzer:
         expected_kills_lap, expected_lap_seconds = self._patrol_estimate(
             count, respawn_seconds, single_target_combat_seconds,
             options.seconds_per_map, options, clear_seconds, effective_targets,
-            tuple((spawn.attempt_seconds, spawn.attempt_probability) for spawn in spawns))
+            tuple((spawn.attempt_seconds, spawn.attempt_probability) for spawn in spawns),
+            damage_per_attack)
         kills_hour = expected_kills_lap * 3600.0 / expected_lap_seconds
         clears_hour = kills_hour / count
         monster_counts: Counter[str] = Counter()
@@ -2251,12 +2371,13 @@ class FarmingAnalyzer:
         mana_spent = attacks_clear * options.mana_cost if options.simulate_mana else 0.0
         mana_rest_seconds = 0.0
         burst_kills = count
-        if options.simulate_mana:
-            combat_seconds = attacks_clear * options.attack_delay
+        damage_per_attack = damage_clear / attacks_clear if attacks_clear > 0.0 else 0.0
+        if FarmingAnalyzer._cycles(options, damage_per_attack):
+            combat_seconds = attacks_clear * options.seconds_per_attack
             overhead_seconds = max(0.0, active_clear_seconds - combat_seconds)
             active_clear_seconds, mana_rest_seconds, burst_attacks = (
                 FarmingAnalyzer._mana_cycle_timing(
-                    attacks_clear, overhead_seconds, options))
+                    attacks_clear, overhead_seconds, options, damage_per_attack))
             average_attacks_kill = attacks_clear * effective_targets / count
             burst_kills = min(
                 count,
@@ -2272,7 +2393,8 @@ class FarmingAnalyzer:
             count, respawn_seconds, kill_seconds_total,
             len(members) * options.seconds_per_map, options, clear_seconds,
             effective_targets,
-            tuple(event for member in members for event in member.spawn_events))
+            tuple(event for member in members for event in member.spawn_events),
+            damage_per_attack)
         kills_hour = expected_kills_lap * 3600.0 / expected_lap_seconds
         clears_hour = kills_hour / count
         money = sum(member.money_clear for member in members)

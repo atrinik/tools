@@ -34,6 +34,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="in-game time used for scheduled spawns (default: 12:00)")
     parser.add_argument("--damage-per-attack", type=float,
                         help="effective damage per attack/cast after accuracy; requires --attack-delay")
+    parser.add_argument("--spell", metavar="NAME",
+                        help="server spell cast every --attack-delay (include/spellist.h name, "
+                             "for example firestorm); a cone hits each monster several times "
+                             "per cast by its ring; requires --damage-per-hit")
+    parser.add_argument("--damage-per-hit", type=float,
+                        help="mean damage of one hit of --spell, before monster protection")
+    parser.add_argument("--cast-distance", type=int,
+                        help="tiles from the caster to the target when a cone --spell is cast "
+                             "(default: the farthest ring that still takes the most hits)")
     parser.add_argument("--targets-per-attack", type=int, default=1,
                         help="average monsters damaged by each attack (default: 1)")
     parser.add_argument("--mana-cost", type=float,
@@ -46,6 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="character mana available at the start of a burst")
     parser.add_argument("--mana-crystal", type=float, default=0.0,
                         help="extra mana stored in a full mana crystal (default: 0)")
+    parser.add_argument("--mana-reserve", type=float, default=0.0,
+                        help="native mana attacks never spend, kept for heals (default: 0)")
     parser.add_argument("--meditation", action="store_true",
                         help="apply the server's Meditation regen ramp while resting")
     parser.add_argument("--meditation-delay", type=float, default=0.0,
@@ -141,6 +152,18 @@ def build_parser() -> argparse.ArgumentParser:
                              "safety_score (default: report it without changing safety)")
     parser.add_argument("--healing-per-second", type=float, default=0.0,
                         help="HP healed per second while fighting, for encounter safety (default: 0)")
+    parser.add_argument("--health-regen", type=float, default=0.0,
+                        help="base HP regenerated per second as the client shows it; heals in "
+                             "fights and, with --max-health, adds health to the rest cycle "
+                             "(default: 0)")
+    parser.add_argument("--heal-amount", type=float,
+                        help="mean HP one cast of the character's heal spell restores")
+    parser.add_argument("--heal-cost", type=float,
+                        help="mana one heal cast costs")
+    parser.add_argument("--heal-delay", type=float,
+                        help="seconds of the shared action timer one heal cast takes")
+    parser.add_argument("--heal-mana", type=float,
+                        help="mana one pull may spend on heals (default: --mana-reserve)")
     parser.add_argument("--kite-distance", type=int, default=4,
                         help="tiles a kiting style moves around its pull square (default: 4)")
     parser.add_argument("--ignore-encounters", dest="model_encounters", action="store_false",
@@ -213,17 +236,38 @@ def main(argv: list[str] | None = None) -> int:
     simulate_melee = all(value is not None for value in melee_values)
     if any(value is not None for value in melee_values) and not simulate_melee:
         raise SystemExit("melee simulation requires --melee-damage, --weapon-class, and --weapon-speed")
-    if simulate_melee and args.damage_per_attack is not None:
+    spell = None
+    # With --spell, a cast's damage is its hits at the cast distance.
+    damage_per_attack = args.damage_per_attack
+    if args.spell is None:
+        if args.damage_per_hit is not None or args.cast_distance is not None:
+            raise SystemExit("--damage-per-hit and --cast-distance require --spell")
+    else:
+        if simulate_melee or args.damage_per_attack is not None:
+            raise SystemExit(
+                "--spell replaces --damage-per-attack and cannot be combined with melee "
+                "simulation stats")
+        if args.damage_per_hit is None or args.damage_per_hit <= 0.0:
+            raise SystemExit("--spell requires a positive --damage-per-hit")
+        if args.cast_distance is not None and args.cast_distance < 1:
+            raise SystemExit("cast distance must be at least 1")
+        try:
+            spell = analyzer.resolve_spell(args.spell, args.cast_distance)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        damage_per_attack = args.damage_per_hit * spell.hits_per_cast
+    if simulate_melee and damage_per_attack is not None:
         raise SystemExit("fixed damage inputs cannot be combined with melee simulation stats")
-    if not simulate_melee and (args.damage_per_attack is None or args.attack_delay is None):
+    if not simulate_melee and (damage_per_attack is None or args.attack_delay is None):
         raise SystemExit(
-            "fixed damage simulation requires --damage-per-attack and --attack-delay")
-    if args.damage_per_attack is not None and args.damage_per_attack <= 0.0:
+            "fixed damage simulation requires --damage-per-attack (or --spell with "
+            "--damage-per-hit) and --attack-delay")
+    if damage_per_attack is not None and damage_per_attack <= 0.0:
         raise SystemExit("damage per attack must be positive")
     if args.attack_delay is not None and args.attack_delay <= 0.0:
         raise SystemExit("attack delay must be positive")
-    dps = (args.damage_per_attack / args.attack_delay
-           if args.damage_per_attack is not None else 0.0)
+    dps = (damage_per_attack / args.attack_delay
+           if damage_per_attack is not None else 0.0)
     if args.melee_attack and not simulate_melee:
         raise SystemExit("--melee-attack requires melee simulation stats")
     if ((not simulate_melee and dps <= 0.0) or args.seconds_per_kill < 0 or
@@ -237,11 +281,11 @@ def main(argv: list[str] | None = None) -> int:
             args.mana_crystal != 0.0) and not simulate_mana:
         raise SystemExit(
             "mana simulation requires --mana-cost, --attack-delay, --mana-regen, and --max-mana")
-    if (args.attack_delay is not None and args.damage_per_attack is None and
+    if (args.attack_delay is not None and damage_per_attack is None and
             args.mana_cost is None):
         raise SystemExit("--attack-delay requires --damage-per-attack or mana simulation")
-    if args.meditation and not simulate_mana:
-        raise SystemExit("--meditation requires mana simulation")
+    if args.meditation and not (simulate_mana or args.health_regen > 0.0):
+        raise SystemExit("--meditation requires mana simulation or --health-regen")
     if args.meditation_delay < 0.0:
         raise SystemExit("meditation delay cannot be negative")
     if args.meditation_delay and not args.meditation:
@@ -252,6 +296,24 @@ def main(argv: list[str] | None = None) -> int:
             "mana cost and mana regen must be positive; max mana cannot be negative")
     if simulate_mana and args.mana_cost > args.max_mana:
         raise SystemExit("mana cost cannot exceed native max mana; crystals only refill that pool")
+    if args.mana_reserve < 0.0:
+        raise SystemExit("mana reserve cannot be negative")
+    if args.mana_reserve and not simulate_mana:
+        raise SystemExit("--mana-reserve requires mana simulation")
+    if simulate_mana and args.mana_cost + args.mana_reserve > args.max_mana:
+        raise SystemExit("mana cost plus mana reserve cannot exceed native max mana")
+    if args.health_regen < 0.0:
+        raise SystemExit("health regeneration cannot be negative")
+    heal_values = (args.heal_amount, args.heal_cost, args.heal_delay)
+    if any(value is not None for value in heal_values) and not all(
+            value is not None for value in heal_values):
+        raise SystemExit("a heal spell requires --heal-amount, --heal-cost, and --heal-delay")
+    if args.heal_amount is not None and min(heal_values) <= 0.0:
+        raise SystemExit("heal amount, cost, and delay must be positive")
+    if args.heal_mana is not None and args.heal_amount is None:
+        raise SystemExit("--heal-mana requires a heal spell")
+    if args.heal_mana is not None and args.heal_mana < 0.0:
+        raise SystemExit("heal mana cannot be negative")
     if args.mana_crystal > 0.0 and args.max_mana < 2.0:
         raise SystemExit("native max mana must be at least 2 to recharge a crystal")
     if args.mana_crystal < 0.0:
@@ -336,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         args.max_mana or 0.0,
         args.mana_crystal,
         tuple(args.exclude_region),
-        args.damage_per_attack or 0.0,
+        damage_per_attack or 0.0,
         args.meditation,
         args.max_health or 0.0,
         args.character_speed or 0.0,
@@ -360,6 +422,22 @@ def main(argv: list[str] | None = None) -> int:
         healing_per_second=args.healing_per_second,
         kite_distance=args.kite_distance,
         model_encounters=args.model_encounters,
+        spell=spell.name if spell is not None else "",
+        damage_per_hit=args.damage_per_hit or 0.0,
+        cast_distance=spell.cast_distance if spell is not None else 0,
+        hits_per_cast=spell.hits_per_cast if spell is not None else 1,
+        extra_target_share=spell.extra_target_share if spell is not None else 1.0,
+        mana_reserve=args.mana_reserve,
+        health_regen=args.health_regen,
+        heal_amount=args.heal_amount or 0.0,
+        heal_cost=args.heal_cost or 0.0,
+        heal_delay=args.heal_delay or 0.0,
+        heal_mana=(args.heal_mana if args.heal_mana is not None else args.mana_reserve)
+        if args.heal_amount is not None else 0.0,
+        regen_hp_rate=analyzer.regen_constants.hp_rate,
+        regen_sp_rate=analyzer.regen_constants.sp_rate,
+        regen_modifier=analyzer.regen_constants.modifier,
+        regen_modifier_max=analyzer.regen_constants.modifier_max,
     )
     results = analyzer.scan(options)
     initial_rejections = list(analyzer.rejections)
@@ -383,7 +461,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         assumptions = asdict(options)
         assumptions["combat_model"] = (
-            "melee_simulation" if options.simulate_melee else "damage_divided_by_attack_delay")
+            "melee_simulation" if options.simulate_melee else
+            "spell_hits_divided_by_attack_delay" if options.spell else
+            "damage_divided_by_attack_delay")
         assumptions["mana_model"] = "burst_and_regeneration" if options.simulate_mana else "disabled"
         if options.simulate_melee:
             assumptions["dps"] = None
