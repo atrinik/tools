@@ -241,7 +241,8 @@ class Fighter:
 
 
 def pull_need(fighters: Iterable[Fighter], healing: float = 0.0,
-              targets: float = 1.0) -> float:
+              targets: float = 1.0, heal_amount: float = 0.0,
+              heal_delay: float = 0.0, heal_casts: int = 0) -> float:
     """Health a pull costs at its lowest point (the health trough).
 
     Expected-value timeline: every arrived monster hits for ``probability *
@@ -250,7 +251,8 @@ def pull_need(fighters: Iterable[Fighter], healing: float = 0.0,
     kills one arrived monster at a time, choosing the one with the least
     kill seconds per incoming DPS (the order that loses the least health),
     and spends ``probability * kill_seconds / targets`` on it, since AoE
-    styles damage ``targets`` monsters with each attack. The deepest deficit
+    styles damage ``targets`` monsters with each attack. The deepest deficit,
+    less what up to ``heal_casts`` heal spells recover there (healed_trough),
     plus each monster's secondary-risk bonus is the need.
     """
     fighters = [item for item in fighters if item.probability > 0.0]
@@ -260,7 +262,7 @@ def pull_need(fighters: Iterable[Fighter], healing: float = 0.0,
     work = [item.probability * (item.kill_seconds if math.isfinite(item.kill_seconds) else 0.0)
             / share for item in fighters]
     alive = set(range(len(fighters)))
-    now = deficit = peak = 0.0
+    now = deficit = peak = peak_rate = 0.0
     while alive:
         arrived = [index for index in alive if fighters[index].arrival <= now + 1e-9]
         upcoming = [fighters[index].arrival for index in alive
@@ -279,12 +281,33 @@ def pull_need(fighters: Iterable[Fighter], healing: float = 0.0,
         if upcoming:
             step = min(step, min(upcoming) - now)
         deficit = max(0.0, deficit + rate * step)
-        peak = max(peak, deficit)
+        if deficit > peak:
+            peak, peak_rate = deficit, rate
         now += step
         work[focus] -= step
         if work[focus] <= 1e-9:
             alive.remove(focus)
+    peak = healed_trough(peak, peak_rate, heal_amount, heal_delay, heal_casts)
     return peak + sum(item.probability * item.bonus for item in fighters)
+
+
+def healed_trough(peak: float, rate: float, heal_amount: float, heal_delay: float,
+                  heal_casts: int) -> float:
+    """The health trough after heal spells cast on the way down to it.
+
+    A heal restores ``heal_amount`` but takes ``heal_delay`` of the action
+    timer the character shares with its attacks (``types/player.c``
+    ``action_attack``), so the pack keeps hitting at ``rate`` (incoming DPS
+    less regeneration at the trough) and no kill progresses meanwhile. Each
+    heal therefore gains ``heal_amount - rate * heal_delay``; the character
+    casts as many as the trough needs, up to ``heal_casts``. A heal that
+    gains nothing is not cast.
+    """
+    gain = heal_amount - max(0.0, rate) * heal_delay
+    if peak <= 0.0 or heal_casts <= 0 or gain <= 0.0:
+        return peak
+    casts = min(heal_casts, math.ceil(peak / gain - 1e-9))
+    return max(0.0, peak - casts * gain)
 
 
 @dataclass(frozen=True)
@@ -438,6 +461,11 @@ class EncounterOptions:
     player_speed: float = 8.0
     # Monsters damaged by each AoE attack (AoE styles only).
     aoe_targets: float = 1.0
+    # A heal spell: HP per cast, seconds of the action timer per cast, and
+    # the casts one pull can pay for (pull_need, healed_trough).
+    heal_amount: float = 0.0
+    heal_delay: float = 0.0
+    heal_casts: int = 0
 
 
 @dataclass
@@ -805,15 +833,16 @@ def _cheaper_pull(fighters: list[tuple[EncounterSpawn, float, float]],
     time) and the cheaper of the two is taken, so kiting never costs more
     than standing and fighting the same monsters.
     """
+    heals = (options.heal_amount, options.heal_delay, options.heal_casts)
     kite = pull_need([_fighter(spawn, probability, arrival, options, room, attackers)
                       for spawn, probability, arrival in fighters],
-                     options.healing, targets)
+                     options.healing, targets, *heals)
     if not options.style.kites:
         return kite
     standing = replace(options, style=replace(options.style, kites=False))
     stand = pull_need([_fighter(spawn, probability, arrival, standing, room, attackers)
                        for spawn, probability, arrival in fighters],
-                      options.healing, targets)
+                      options.healing, targets, *heals)
     return min(kite, stand)
 
 
@@ -1035,16 +1064,18 @@ def reasons(model: EncounterModel, options: EncounterOptions,
         alive_dps = sum(spawns[i].dps * melee_uptime(spawns[i], options, model.room,
                                                      hardest.worst)
                         for i in (hardest.target,) + hardest.worst_joiners)
+        heals = (f" and {options.heal_casts} heal(s) of {options.heal_amount:g} HP"
+                 if options.heal_casts and options.heal_amount > 0.0 else "")
         if health > 0.0:
             lines.append(
                 f"expected pull costs {hardest.need:.0f} of {health:g} HP "
                 f"(worst {hardest.worst_need:.0f}); the bad pull deals {alive_dps:.1f} DPS "
-                f"against {options.healing:g} HP/s healing")
+                f"against {options.healing:g} HP/s healing{heals}")
         else:
             lines.append(
                 f"expected pull costs {hardest.need:.0f} HP (worst "
                 f"{hardest.worst_need:.0f}); up to {alive_dps:.1f} DPS in against "
-                f"{options.healing:g} HP/s healing")
+                f"{options.healing:g} HP/s healing{heals}")
     immune = sorted({spawns[index].name for index in own
                      if unkillable(spawns[index]) and
                      not unkillable_harmless(spawns[index], options.style.aoe)})

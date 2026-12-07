@@ -143,6 +143,14 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
             f"{options.weapon_class_range}, weapon speed {options.weapon_speed:g}s, attacks "
             f"{', '.join(f'{name}={amount}%' for name, amount in options.player_attacks)}"
         )
+    elif options.spell:
+        reach = (f" x {options.hits_per_cast} hit(s) at {options.cast_distance} tile(s)"
+                 if options.cast_distance else "")
+        offense = (
+            f"{options.spell} {options.damage_per_hit:g}/hit{reach} = "
+            f"{options.damage_per_attack:g} per cast every {options.attack_delay:g}s = "
+            f"{options.dps:g} DPS, attack {options.attack_type}"
+        )
     else:
         offense = (
             f"fixed {options.damage_per_attack:g} damage/attack every "
@@ -163,7 +171,13 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
             f"{' with Meditation ramp' if options.meditation else ''}"
             f"{' after ' + format(options.meditation_delay, 'g') + 's combat delay' if options.meditation_delay else ''}, "
             f"stored {options.stored_mana:g}"
+            f"{f', {options.mana_reserve:g} kept for heals' if options.mana_reserve else ''}"
         )
+    if options.health_regen > 0.0:
+        offense += (
+            f", health regen {options.health_regen:g}/s"
+            f"{' in the rest cycle' if options.simulate_health else ''}"
+            f"{f', resting below {options.rest_health:.0%} or the pull need' if options.rest_health else ''}")
     score_description = (
         "score = 40% estimated XP/hr + 15% estimated money/hr + "
         "10% estimated loot/hr + 25% safety + 10% maneuverability (normalized)"
@@ -175,7 +189,9 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
         f"Time {options.at_minute // 60:02d}:{options.at_minute % 60:02d}; {offense}; "
         f"spawn-check overhead {options.seconds_per_kill:g}s; "
         f"map overhead {options.seconds_per_map:g}s",
-        (f"Combat style: {options.combat_style}; healing {options.healing_per_second:g} HP/s"
+        (f"Combat style: {options.combat_style}; healing "
+         f"{options.healing_per_second + options.health_regen:g} HP/s"
+         f"{f' and {options.heal_casts} heal(s) of {options.heal_amount:g} HP per pull' if options.heal_casts else ''}"
          f"{f', kite distance {options.kite_distance}' if 'kite' in options.combat_style else ''}; "
          "spot safety is the lower of the danger x pack estimate and the encounter model"
          if options.combat_style else
@@ -287,7 +303,8 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
             f"{result.gear_clear:.2f} gear, {result.consumables_clear:.2f} consumables, "
             f"~{_fmt_money(result.money_clear)}; modeled clear {result.clear_seconds:.0f}s "
             f"({result.active_clear_seconds:.0f}s active + "
-            f"{result.mana_rest_seconds:.0f}s mana rest); "
+            f"{result.mana_rest_seconds:.0f}s "
+            f"{'mana/health' if options.simulate_health else 'mana'} rest); "
             f"highest monster L{result.max_monster_level}",
             f"   patrol: ~{result.expected_kills_lap:.1f}/{result.spawns:g} mobs ready "
             f"per {result.expected_lap_seconds:.0f}s steady-state lap "
@@ -371,6 +388,7 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
                 f"   mana: {result.mana_spent_clear:.0f} spent per clear; "
                 f"~{result.burst_kills:.1f}/{result.spawns:g} mobs per full "
                 f"{options.max_mana:g}+{options.mana_crystal:g} crystal burst"
+                f"{' (until the first mana or health rest)' if options.simulate_health else ''}"
             )
         if options.max_health > 0.0:
             lines.append(

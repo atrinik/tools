@@ -48,6 +48,15 @@ python3 -m tools.farming_analyzer 18 --damage-per-attack 60 --attack-delay 1 \
   --attack-type fire --targets-per-attack 4 --mana-cost 14 \
   --mana-regen 2.5 --max-mana 180 --mana-crystal 500
 
+# Model the server's Firestorm: 12.5 a hit, three hits a cast at two tiles,
+# 12 of 86 mana kept for three minor heals, health rests with Meditation.
+# 1.36 s is a measured rhythm; the server allows a cast every 1.125 s.
+python3 -m tools.farming_analyzer 16 --spell firestorm --damage-per-hit 12.5 \
+  --attack-delay 1.36 --attack-type fire --mana-cost 13 --mana-regen 1.4 \
+  --max-mana 86 --mana-reserve 12 --mana-crystal 100 --meditation \
+  --max-health 370 --health-regen 1.2 --rest-health 0.95 \
+  --heal-amount 17.5 --heal-cost 4 --heal-delay 1.36 --aoe-radius 3
+
 # Require reasonably open terrain and inspect maneuverability as its own ranking.
 python3 -m tools.farming_analyzer 18 --damage-per-attack 60 --attack-delay 1 \
   --targets-per-attack 4 --min-maneuverability 0.6 --ranking maneuverability
@@ -466,9 +475,11 @@ arrived monster hits for its incoming DPS (the same server-derived melee
 model as the rest of the analyzer, against the character's AC and
 protections) until it dies. The character kills arrived monsters one at a
 time, cheapest first (kill seconds per DPS), and heals
-`--healing-per-second` throughout without banking healing. The need is the
-deepest health deficit plus each monster's secondary-risk bonus (casting,
-bows, drain, poison, ...).
+`--healing-per-second` plus `--health-regen` throughout without banking
+healing. The need is the deepest health deficit, less what the character's
+heal spell recovers there (see "Server spell model, health rest, and heal
+spells"), plus each monster's secondary-risk bonus (casting, bows, drain,
+poison, ...).
 
 **Combat styles** (`--combat-style`):
 
@@ -752,6 +763,7 @@ Mana simulation uses:
   looting, and rest;
 - `--max-mana`: the character's full native mana pool;
 - `--mana-crystal`: additional mana available from a full crystal;
+- `--mana-reserve`: native mana attacks never spend (kept for heals);
 - `--meditation`: during explicit rest, ramp regeneration from 1x base by 0.1x
   per out-of-combat second to the server's 10x cap after 90 seconds.
 - `--meditation-delay`: keep regeneration at 1x for this many seconds after
@@ -789,6 +801,115 @@ starting state, so the resulting patrol rate is sustainable. AoE improves both
 time and mana efficiency because one paid attack damages the configured number
 of targets.
 
+## Server spell model, health rest, and heal spells
+
+`--spell NAME` names the server spell the character casts every
+`--attack-delay` (its `include/spellist.h` name, such as `firestorm`), and
+`--damage-per-hit` is the mean damage of one of its hits before monster
+protection: the server rolls `SP_level_dam_adjust()` once per cast
+(`server/spell_util.c`), so the mean of the character's own hit lines is the
+measured input. `--damage-per-hit` replaces `--damage-per-attack`; the damage
+of one cast against one monster is the hit times the hits the cast lands.
+Without `--attack-type`, the spell's effect archetype gives it (its largest
+`attack_*`, weapon magic as `magic`); a different `--attack-type` warns. An
+`--attack-delay` shorter than the server's time between casts (the
+`wizardry spells` time in `include/skillist.h` plus the spell's `time`
+ticks: 1.125 s for Firestorm) warns too; pass the measured rhythm. On the
+command line `--spell` and `--damage-per-attack` each replace the other's
+values from a saved `--profile`.
+
+A spell whose archetype is a `CONE` (`type 88`, `include/define.h`; firestorm
+and icestorm) is cast with strength `bdur` by `cast_cone()`. Each ring's fire
+tiles start at `strength + 1 - ring` hp, hit everything on their tile every
+tick and lose 2 hp a tick until they drop below zero (`types/cone.c`
+`process_func()`, `server/propagation.c` `propagation_cone()`, `expand()` and
+`propagation_expand()`). A monster standing in ring `k` therefore takes
+`(strength + 1 - k) // 2 + 1` hits. At Firestorm's strength 5:
+
+| Ring (tiles from the caster) | 1 | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- |
+| Hits per cast | 3 | 3 | 2 | 2 | 1 |
+
+`--cast-distance N` is the target's ring when the cone is cast. Its default is
+the farthest ring that still takes the most hits (ring 2 at strength 5): a
+slower melee monster there needs a step before it can swing. A distance
+outside the cone's rings, or a `--cast-distance` for a spell that is not a
+cone, is an error. Any other spell hits its target once per cast; a spell
+whose archetype is missing from content is modelled that way with a warning,
+and so is a projectile that bursts into a cone (meteor, asteroid, meteor
+swarm, frost nova): the burst is not modelled.
+A cone whose archetype names a `race` (holy word: undead) hurts only that
+race (`attack_hit_map()`), which the model does not handle, so it is
+rejected. With AoE targets (`--targets-per-attack` or `--aoe-radius`), a
+cone's other monsters are assumed to stand one ring further back, so each
+extra target counts as the next ring's share of a hit
+(`hits(N + 1) / hits(N)`, two thirds at ring 2). This is the stated
+approximation of positioning; facing, the narrower 45-degree wedge of an
+off-axis target and monsters stepping into burning tiles are not modelled.
+
+`--mana-reserve SP` is native mana that attacks never spend, such as the mana
+a caster keeps for heals. `--max-mana` stays the character's real pool, so
+crystal recharging (half the native pool per application) and regeneration
+use the real numbers. Cost plus reserve must fit in the pool.
+
+`--health-regen HP/s` is the base health regeneration the client shows. With
+`--max-health`, health joins the rest cycle: each paid attack costs the
+clear's expected incoming damage spread over its attacks (an AoE pack hits for
+a shorter, shared fight, so the total is the same), health regenerates on the
+same server ticks as mana through `get_regen_value()` and `get_regen_amount()`
+with `PLAYER_REGEN_HP_RATE` (`types/player.c` `player_do_some_living()`), and
+Meditation multiplies both by `1 + seconds out of combat /
+PLAYER_REGEN_MODIFIER` up to `PLAYER_REGEN_MODIFIER_MAX`, read from
+`include/player.h` (server defaults with a warning when absent). The
+character rests only when the next attack cannot be paid, out of mana or with
+too little health for its expected damage, and every rest and every lap ends
+with mana, crystal and health full. That default is the best case: it times
+rests by mean damage, while encounter safety judges each pull from a full
+bar. `--rest-health SHARE` (0 to 1, with `--health-regen` and
+`--max-health`) also rests before any pull that would leave less than that
+share of the bar, or less than the spot's expected pull need
+(`encounter_need`), whichever is more; a full bar always starts a pull. Where
+one pull costs more than the bar allows above that share, the share cannot be
+honoured: she rests to full before each pull, and a warning counts those
+spots. A saved `--profile` keeps `--attack-type` only when it was given, so a
+fixed-damage profile used with `--spell` takes the spell's attack type. `mana_rest_seconds` then includes the
+time spent waiting for health. With `--meditation` and no mana simulation,
+the ramp applies to health alone.
+
+In a fight, health regenerates at the base rate (every hit and cast resets the
+Meditation clock), so the encounter model's healing is
+`--healing-per-second + --health-regen`. `--heal-amount`, `--heal-cost` and
+`--heal-delay` describe the character's heal spell: its mean HP, its mana and
+the seconds of the action timer it shares with attacks. A pull can pay
+`--heal-mana / --heal-cost` heals (default `--mana-reserve`; it must pay at
+least one heal and, with mana simulation, fit in `--max-mana`; heal mana above
+the reserve is optimistic, since the rest cycle never charges heals). The encounter
+model casts them on the way down to a pull's health trough: each restores its
+amount while the pack keeps hitting for the heal's delay and no kill
+progresses, so each gains `amount - incoming DPS x delay`, and a heal that
+gains nothing is not cast. Heals are a safety reserve and are not charged to
+the rest cycle. The trough model is mildly optimistic: it casts the heals
+exactly when they help most and takes the pack's damage rate at the trough
+as constant while they are cast.
+
+Every input above defaults to the earlier behaviour: without them every field
+keeps its value, and JSON `assumptions` record them. (One earlier quirk is
+fixed alongside: a melee clear's `active_clear_seconds` and `clear_seconds`
+now count its swings, which they read as zero without `--character-speed`
+because melee has no `--attack-delay`; the steady-state laps and hourly
+rates already used the kill times.) With `--health-regen`, `burst_kills`
+counts the kills before the first rest of either kind, mana or health, and
+`mana_rest_seconds` includes health rests. The new assumptions are `spell`,
+`damage_per_hit`, `cast_distance`, `hits_per_cast`, `extra_target_share`,
+`mana_reserve`, `rest_health`, `health_regen`, `heal_*` and the `regen_*`
+constants, and `combat_model` reads `spell_hits_divided_by_attack_delay` with
+`--spell`. Numeric flags reject `nan` and `inf`.
+
+The per-kill XP cap (`calc_skill_exp()`, 2.5% of the skill level's span from
+skill level 8) already makes every monster at or above the skill's level award
+the same XP, so with the spell's real damage per cast the ranking favours the
+spots whose capped monsters die in the fewest casts, with the fewest rests.
+
 The overall score normalizes eligible locations against the current scan and
 weights XP/hour 45%, money/hour 20%, loot packages/hour 10%, and safety 25%.
 Without `--max-health`, safety is relative to the least dangerous eligible
@@ -796,7 +917,9 @@ location. With health supplied, a route whose aggregate expected danger fits
 within one full health bar receives full safety credit; routes exceeding that
 budget lose safety credit in proportion to the overrun. The detail output also
 shows expected melee HP consumed per clear and average kills per full health
-bar. Healing, health regeneration, and consumable use are not assumed.
+bar. Healing and consumable use are not assumed; health regeneration joins the
+rest cycle only with `--health-regen` (see "Server spell model, health rest,
+and heal spells").
 Incoming melee threat follows the server in these stages:
 
 1. Scale authored `dam` for monster level exactly as
@@ -912,6 +1035,16 @@ The analyzer suite needs the classic server source and content checkouts,
 so it is not part of CI yet. That is deferred scope, not a limitation:
 `check.yml` already checks out content pinned by a lock, and a locked
 `atrinik/classic` `server/src` checkout can be added the same way.
+
+`test_spells.py` covers the server spell model: the `spells[]` rows and
+`PLAYER_REGEN_*` constants read from the server source, the cone's hits per
+ring, spell resolution by cast archetype, the CLI's spell, reserve, health
+and heal inputs and their validation, a saved spell profile, the unchanged
+mana cycle without health inputs, the mana reserve, health regeneration by
+server ticks with and without Meditation, mid-clear health rests, heal casts
+at the encounter trough, and Sera's level 42 Firestorm build on Old Outpost's
+fire-weak trolls (capped XP, three-hit kills, next-ring AoE share, health
+rest only where damage outlasts the mana rest).
 
 Run the focused regression suite from the repository root:
 
