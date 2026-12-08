@@ -140,6 +140,10 @@ class GameObject(AbstractObjectInventory):
         self.arch = None
         self.head = None
         self._deleted = False
+        # Reserved map metadata markers (for example celestial
+        # 'sky_exposure') are written as 'arch' blocks but are not
+        # archetypes, so they are kept for saving but never checked.
+        self.map_metadata = False
 
     def setArch(self, arch):
         self.arch = arch

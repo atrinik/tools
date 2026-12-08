@@ -671,7 +671,7 @@ class CheckerObject(AbstractChecker):
 
     def checker_attributes(self, obj):
         artifact = self.map_checker.artifacts.get(obj.name)
-        fix = obj.map is not None
+        fix = self.fix and obj.map is not None
 
         for attr in obj.getAttributes():
             val = obj.getAttribute(attr)
@@ -1100,7 +1100,10 @@ class CheckerMap(AbstractChecker):
                               "Make sure the region name is spelled correctly, "
                               "or add it to the regions.reg file.")
 
-            if obj.isWorldMap():
+            # Celestial maps (celestial_schema) declare their region
+            # explicitly, 'world' included, so only legacy maps are flagged.
+            if obj.isWorldMap() and obj.getAttribute(
+                    "celestial_schema") is None:
                 if self.fix:
                     obj.removeAttribute("region")
 
@@ -1137,6 +1140,9 @@ class CheckerMap(AbstractChecker):
 
                 # Go through the objects on this map space.
                 for game_obj in obj.tiles[x][y]:
+                    if game_obj.map_metadata:
+                        continue
+
                     # Recursively check the object.
                     self.errors += self._checker_game_object(game_obj)
 
@@ -1226,7 +1232,7 @@ class CheckerMap(AbstractChecker):
 
                 if is_shop:
                     for game_obj in obj.tiles[x][y]:
-                        if game_obj.getAttributeInt(
+                        if game_obj.map_metadata or game_obj.getAttributeInt(
                                 "sys_object") == 1 or game_obj.getAttributeInt(
                                 "no_pick") == 1:
                             continue
