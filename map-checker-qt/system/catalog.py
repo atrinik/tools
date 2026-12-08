@@ -15,6 +15,10 @@ class CatalogValidator:
         self.application_root = Path(application_root).resolve()
         self.lock_path = self.application_root / "catalog.lock.json"
         self.importer = importer or self._import_catalog
+        # Map 'arch' names the pinned catalog reserves for map metadata
+        # rather than archetypes. Empty until a catalog has been loaded, so
+        # an unavailable catalog keeps reporting them as unknown archetypes.
+        self.map_metadata_arches = frozenset()
 
     def _import_catalog(self):
         import_parent = verify(self.application_root, self.lock_path)
@@ -36,6 +40,12 @@ class CatalogValidator:
         if not callable(getattr(module, "load_catalog", None)):
             raise DependencyError("installed content_catalog API is incompatible")
         return module
+
+    @staticmethod
+    def _map_metadata_arches(module):
+        loaders = getattr(module, "loaders", None)
+        names = getattr(loaders, "CELESTIAL_METADATA_ARCHES", ())
+        return frozenset(name for name in names if isinstance(name, str))
 
     @staticmethod
     def _failure_diagnostic(message, lock_path, code, summary, explanation):
@@ -117,6 +127,7 @@ class CatalogValidator:
                 "Run map-checker-qt/dependencies.py sync and retry the scan.",
             )
             return [diagnostic], False
+        self.map_metadata_arches = self._map_metadata_arches(module)
         try:
             catalog = module.load_catalog(catalog_root)
             diagnostics = [

@@ -79,6 +79,10 @@ class Parser:
     def objectCreatedHandler(self, obj):
         pass
 
+    def isMapMetadata(self, name):
+        """Whether name is a reserved map metadata marker, not an arch."""
+        return False
+
     def handle_line(self, line, obj):
         """
         Implements handling for one line. This handles things such as
@@ -161,11 +165,13 @@ class Parser:
                 if type(newobj) == GameObject:
                     arch = self.map_checker.archetypes.get(name)
 
-                    if arch is None:
+                    if arch is not None:
+                        newobj.setArch(arch)
+                    elif self.isMapMetadata(name):
+                        newobj.map_metadata = True
+                    else:
                         self.addError(
                             "Unknown archetype: <b>{}</b>".format(name), line)
-                    else:
-                        newobj.setArch(arch)
 
                 # We are already processing an existing object. This means we
                 # have found an object that belongs in the previous object's
@@ -305,6 +311,9 @@ class ParserMap(Parser):
 
     def objectCreatedHandler(self, obj):
         obj.map = self.map
+
+    def isMapMetadata(self, name):
+        return name in self.map_checker.catalog_validator.map_metadata_arches
 
     def parse(self, f):
         """Performs map file parsing."""
