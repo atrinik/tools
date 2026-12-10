@@ -58,6 +58,7 @@ class FakeMapChecker:
         self.succeeded = succeeded
 
     def scan(self, **kwargs):
+        self.scan_kwargs = kwargs
         if not self.succeeded:
             self.queue.put(
                 {
@@ -136,6 +137,27 @@ class MapCheckerTests(unittest.TestCase):
                 map_checker_factory=lambda cfg: FakeMapChecker(cfg, succeeded=True),
             )
         self.assertEqual(0, result)
+
+    def test_exclude_options_reach_the_scan(self):
+        config = Config(self.root)
+        checkers = []
+
+        def factory(cfg):
+            checker = FakeMapChecker(cfg, succeeded=True)
+            checkers.append(checker)
+            return checker
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = APPLICATION.main(
+                ["--cli", "--exclude", "celestial-fixtures",
+                 "--exclude", "/abs/dir"],
+                config_factory=lambda: config,
+                map_checker_factory=factory,
+            )
+
+        self.assertEqual(0, result)
+        self.assertEqual(["celestial-fixtures", "/abs/dir"],
+                         checkers[0].scan_kwargs["exclude"])
 
     def test_repeated_main_calls_reuse_the_application_log_handler(self):
         config = Config(self.root)

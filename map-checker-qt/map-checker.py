@@ -159,12 +159,14 @@ class MapChecker:
         for checker in self.checkers:
             checker.fix = fix
 
-    def _scan(self, path, files, rec, fix, real_map_path, catalog_only):
+    def _scan(self, path, files, rec, fix, real_map_path, catalog_only,
+              exclude=None):
         """
         Internal function for actually performing the scan. Used by scan,
         in both threading and non-threading mode. Changes things such as
         _scan_status, _scan_progress, etc. Puts info about errors into
-        the queue object
+        the queue object. Files under any directory in exclude (relative to
+        the scanned path, or absolute) are skipped.
         """
 
         self._scan_succeeded = False
@@ -197,6 +199,12 @@ class MapChecker:
             had_files = False
         else:
             had_files = True
+
+        if exclude:
+            files, excluded = self.scanner.exclude_files(files, path, exclude)
+            # Drop cached findings too, so the database can't replay them.
+            for file in excluded:
+                self.db.purge(file)
 
         if not real_map_path:
             self._scan_status = "Gathering modified files..."
@@ -298,7 +306,8 @@ class MapChecker:
         return self._scan_succeeded
 
     def scan(self, path=None, files=None, rec=True, fix=False,
-             real_map_path=None, threading=True, catalog_only=False):
+             real_map_path=None, threading=True, catalog_only=False,
+             exclude=None):
         """Perform a new scan for errors."""
         if self._thread and self._thread.is_alive():
             return False
@@ -308,12 +317,12 @@ class MapChecker:
         if threading:
             self._thread = Thread(target=self._scan,
                                   args=(path, files, rec, fix, real_map_path,
-                                        catalog_only))
+                                        catalog_only, exclude))
             self._thread.start()
             return True
         else:
             return self._scan(path, files, rec, fix, real_map_path,
-                              catalog_only)
+                              catalog_only, exclude)
 
     def scan_stop(self):
         """Stop current scan, if any."""
@@ -414,7 +423,7 @@ def main(argv=None, config_factory=Config, map_checker_factory=MapChecker):
                                     "real-map-path=", "show-filenames",
                                     "content-root=", "catalog-only",
                                     "baseline=", "write-baseline=",
-                                    "baseline-root="])
+                                    "baseline-root=", "exclude="])
     except getopt.GetoptError as err:
         # Invalid option, show the error and exit.
         print(err)
@@ -430,6 +439,7 @@ def main(argv=None, config_factory=Config, map_checker_factory=MapChecker):
     baseline_path = None
     write_baseline_path = None
     baseline_root = None
+    exclude = []
 
     # Parse options.
     for o, a in opts:
@@ -458,6 +468,8 @@ def main(argv=None, config_factory=Config, map_checker_factory=MapChecker):
             cli = True
         elif o == "--baseline-root":
             baseline_root = a
+        elif o == "--exclude":
+            exclude.append(a)
         elif o == "--catalog-only":
             catalog_only = True
             cli = True
@@ -494,7 +506,8 @@ def main(argv=None, config_factory=Config, map_checker_factory=MapChecker):
         succeeded = map_checker.scan(path=path, files=files, fix=fix,
                                      threading=False,
                                      real_map_path=real_map_path,
-                                     catalog_only=catalog_only)
+                                     catalog_only=catalog_only,
+                                     exclude=exclude)
         ret = 0 if succeeded else 1
 
         errors = []

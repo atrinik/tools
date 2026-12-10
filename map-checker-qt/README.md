@@ -93,6 +93,11 @@ ignored. Catalog diagnostics are never baselined, and a catalog failure
 still returns status 1. An unreadable or unsupported baseline returns
 status 2.
 
+`--exclude DIR` (repeatable) skips every map under `DIR`, which is relative
+to `--directory` unless absolute. Use it for test fixtures that are minimal
+on purpose, such as content's `celestial-fixtures`, rather than baselining
+their findings forever.
+
 The repository-wide identity catalog always runs first, including when
 `--map` or `--directory` narrows the focused scan. In the GUI, set
 `path_dir_content` in `~/.map_checker.cfg`; catalog diagnostics appear in the
