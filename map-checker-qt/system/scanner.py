@@ -45,6 +45,35 @@ class ScannerMap:
 
         return files
 
+    @staticmethod
+    def exclude_files(files, root, excluded_dirs):
+        """
+        Splits files into those to scan and those under one of the
+        excluded_dirs. A relative directory is relative to root (the
+        scanned maps directory). Returns (kept, excluded).
+        """
+        prefixes = []
+
+        for directory in excluded_dirs:
+            if root and not os.path.isabs(directory):
+                directory = os.path.join(root, directory)
+
+            prefixes.append(os.path.realpath(directory))
+
+        kept = []
+        excluded = []
+
+        for file in files:
+            real = os.path.realpath(file)
+
+            if any(real == prefix or real.startswith(prefix + os.sep)
+                   for prefix in prefixes):
+                excluded.append(file)
+            else:
+                kept.append(file)
+
+        return kept, excluded
+
     def filter_modified_files(self, files, db):
         ret = []
 
