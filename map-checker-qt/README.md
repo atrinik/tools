@@ -67,36 +67,26 @@ python3 map-checker.py --cli \
   --directory /path/to/runtime/maps
 ```
 
-### Baselines for CI
+### Failing CI on findings
 
-Content has many existing findings, so CI compares a full scan against a
-committed baseline and fails only on findings the baseline doesn't cover:
+A plain `--cli` scan prints its findings and returns status 0 unless the scan
+itself fails. Add `--fail-on-findings` to gate CI on a clean scan:
 
 ```sh
-# Record the current findings (run once, and again after fixing findings).
 python3 map-checker.py --content-root /path/to/content \
   --arch /path/to/runtime/lib \
   --regions /path/to/runtime/maps/regions.reg \
   --directory /path/to/runtime/maps \
-  --write-baseline map-checker-baseline.json
-
-# Fail (status 1) when the scan has findings missing from the baseline.
-python3 map-checker.py ... --baseline map-checker-baseline.json
+  --fail-on-findings
 ```
 
-Both options imply `--cli` and purge the scan cache first, so every run is a
-complete, repeatable scan. A finding is keyed by its file path (relative to
-`--baseline-root`, which defaults to `--directory`), severity and description
-without coordinates. Moving an object doesn't create a new finding, but adding
-another copy of an existing problem to the same file does. `fixed` results are
-ignored. Catalog diagnostics are never baselined, and a catalog failure
-still returns status 1. An unreadable or unsupported baseline returns
-status 2.
+It implies `--cli`, purges the scan cache first so every run is a complete,
+repeatable scan, and returns status 1 when the scan reports any finding,
+catalog diagnostics included. `fixed` results don't count.
 
 `--exclude DIR` (repeatable) skips every map under `DIR`, which is relative
 to `--directory` unless absolute. Use it for test fixtures that are minimal
-on purpose, such as content's `celestial-fixtures`, rather than baselining
-their findings forever.
+on purpose, such as content's `celestial-fixtures`.
 
 The repository-wide identity catalog always runs first, including when
 `--map` or `--directory` narrows the focused scan. In the GUI, set
