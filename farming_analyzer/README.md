@@ -876,6 +876,21 @@ fixed-damage profile used with `--spell` takes the spell's attack type. `mana_re
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
 
+Two options charge the downtime of a pull. `--rest-each-pull` (with mana
+simulation, or `--health-regen` and `--max-health`) rests to full mana,
+crystal and health before every pull rather than only when the next attack
+cannot be paid. Every cast resets the Meditation clock, so the many short
+rests ramp less than one long one and cost more time; without Meditation the
+cost is only tick rounding. `--pull-walk-tiles TILES` (with
+`--character-speed`) adds the tiles walked per pull beyond the spawn patrol,
+such as luring a pack and kiting it back (about twice `--kite-distance` for an
+AoE kite). A move takes `tick / speed` seconds, the route model's tile time,
+and a lap walks them only for the pulls its ready monsters make. The patrol
+solve keeps both honest: a longer lap lets more spawns renew, so the kill rate
+falls by less than the added time. Neither changes the output when omitted.
+Travel to and from the spot, town trips, recalls and fights on approach maps
+are outside the spot model.
+
 In a fight, health regenerates at the base rate (every hit and cast resets the
 Meditation clock), so the encounter model's healing is
 `--healing-per-second + --health-regen`. `--heal-amount`, `--heal-cost` and
@@ -1045,6 +1060,12 @@ server ticks with and without Meditation, mid-clear health rests, heal casts
 at the encounter trough, and Sera's level 42 Firestorm build on Old Outpost's
 fire-weak trolls (capped XP, three-hit kills, next-ring AoE share, health
 rest only where damage outlasts the mana rest).
+
+`test_pull_downtime.py` covers `--rest-each-pull` (the pull size is unused
+without it, short rests restart Meditation, linear regeneration costs only
+rounding, an oversized pull still ends) and `--pull-walk-tiles` (tile time,
+walking only for the expected pulls), and their CLI output, validation and
+saved profiles on a synthetic map.
 
 Run the focused regression suite from the repository root:
 

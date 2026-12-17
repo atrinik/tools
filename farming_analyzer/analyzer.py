@@ -455,20 +455,23 @@ class FarmingAnalyzer:
                         pull_need if math.isfinite(pull_need) else max_health)
             floor = min(floor, max(0.0, max_health - pull_damage))
         next_pull = 0.0
+        # Pulls are counted for --rest-health's floor and --rest-each-pull.
+        track_pulls = pull_attacks > 0.0 and (floor > 0.0 or options.rest_each_pull)
 
         remaining = attacks
         while remaining > 1e-9:
             unit = min(1.0, remaining)
             cost = options.mana_cost * unit if mana else 0.0
             damage = damage_per_attack * unit if health else 0.0
-            starts_pull = floor > 0.0 and attacks_done + 1e-9 >= next_pull
+            starts_pull = track_pulls and attacks_done + 1e-9 >= next_pull
             if mana and native + 1e-9 < cost + options.mana_reserve and crystal > 0.0:
                 transfer = min(max_mana - native, crystal)
                 native += transfer
                 crystal -= transfer
             if ((mana and native + 1e-9 < cost + options.mana_reserve) or
                     (health and hp - damage <= 0.0) or
-                    (starts_pull and hp - pull_damage + 1e-9 < floor)):
+                    (starts_pull and floor > 0.0 and hp - pull_damage + 1e-9 < floor) or
+                    (starts_pull and options.rest_each_pull and not rested())):
                 if refills == 0:
                     first_burst = attacks_done
                 refills += 1
@@ -581,15 +584,17 @@ class FarmingAnalyzer:
             availability = availability_after(seconds)
             expected_kills = count * availability
             combat = expected_kills * combat_per_kill / effective_targets
+            # Luring and kiting is walked only for the packs actually there.
+            walk = expected_kills / effective_targets * options.pull_walk_seconds
             # Every spawn location still needs to be reached and inspected
             # when empty. Keep the full route overhead while scaling only
             # combat and mana consumption by the population actually ready.
             if FarmingAnalyzer._cycles(options, damage_per_attack):
                 attacks = combat / options.seconds_per_attack
                 active, rest, _burst = FarmingAnalyzer._mana_cycle_timing(
-                    attacks, route_overhead, options, damage_per_attack, pull)
+                    attacks, route_overhead + walk, options, damage_per_attack, pull)
             else:
-                active = route_overhead + combat
+                active = route_overhead + combat + walk
                 rest = 0.0
             updated = active + rest
             if not math.isfinite(updated):
@@ -1429,7 +1434,8 @@ class FarmingAnalyzer:
         result.route_seconds = steps * self.tick_seconds / options.character_speed
         combat = result.avg_kill_seconds * result.spawns / result.effective_targets_per_attack
         encounters = math.ceil(result.spawns / result.effective_targets_per_attack)
-        overhead = encounters * options.seconds_per_kill + result.route_seconds
+        overhead = (encounters * (options.seconds_per_kill + options.pull_walk_seconds) +
+                    result.route_seconds)
         damage_per_attack = (result.damage_clear / result.attacks_clear
                              if result.attacks_clear > 0.0 else 0.0)
         pull = (result.attacks_clear / encounters, result.encounter_need)
@@ -2323,7 +2329,8 @@ class FarmingAnalyzer:
                           if attacks_clear > 0.0 and options.seconds_per_attack > 0.0 else
                           single_target_combat_seconds / effective_targets)
         encounters = math.ceil(count / effective_targets)
-        overhead_seconds = encounters * options.seconds_per_kill + options.seconds_per_map
+        overhead_seconds = (encounters * (options.seconds_per_kill + options.pull_walk_seconds) +
+                            options.seconds_per_map)
         active_clear_seconds = combat_seconds + overhead_seconds
         mana_spent = attacks_clear * options.mana_cost if options.simulate_mana else 0.0
         mana_rest_seconds = 0.0
