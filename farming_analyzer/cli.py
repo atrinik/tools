@@ -37,6 +37,14 @@ def finite_float(text: str) -> float:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("level", type=int, help="combat skill level used by calc_skill_exp")
+    parser.add_argument("--secondary-skill-level", type=int, metavar="LEVEL",
+                        help="level of a second combat skill that deals part of each kill's "
+                             "damage, for example melee once mana runs out; requires "
+                             "--secondary-damage-share")
+    parser.add_argument("--secondary-damage-share", type=finite_float, metavar="SHARE",
+                        help="average share (0-1] of each kill's damage dealt with "
+                             "--secondary-skill-level; the server splits kill XP by damage "
+                             "share, each skill at its own level and cap")
     parser.add_argument("--content-root", type=Path, default=ROOT,
                         help="authored-content checkout (default: sibling content)")
     parser.add_argument("--server-root", type=Path, default=SERVER_ROOT,
@@ -390,6 +398,15 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("skill XP cannot be negative")
     if args.skill_xp is not None and args.simulate_hours <= 0.0:
         raise SystemExit("--skill-xp requires --simulate-hours")
+    if (args.secondary_skill_level is None) != (args.secondary_damage_share is None):
+        raise SystemExit(
+            "--secondary-skill-level and --secondary-damage-share must be given together")
+    if args.secondary_damage_share is not None:
+        if not 0.0 < args.secondary_damage_share <= 1.0:
+            raise SystemExit("secondary damage share must be greater than 0 and at most 1")
+        if args.simulate_hours:
+            raise SystemExit(
+                "--simulate-hours trains one skill; it cannot be combined with a secondary skill")
     if not (0.0 <= args.shop_sell_fraction <= 1.0):
         raise SystemExit("shop sell fraction must be between 0 and 1")
     if (args.top < 1 or args.min_spawns < 1 or args.max_level_gap < 0 or
@@ -427,6 +444,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("group-level-span must be between 1 and 50")
     if not (1 <= character_level <= maximum_level):
         raise SystemExit(f"character level must be between 1 and {maximum_level}")
+    if (args.secondary_skill_level is not None and
+            not (1 <= args.secondary_skill_level <= maximum_level)):
+        raise SystemExit(f"secondary skill level must be between 1 and {maximum_level}")
     if (args.skill_xp is not None and
             not (analyzer.experience.new_levels[args.level] <= args.skill_xp <
                  analyzer.experience.new_levels[args.level + 1])):
@@ -499,6 +519,8 @@ def main(argv: list[str] | None = None) -> int:
         regen_sp_rate=analyzer.regen_constants.sp_rate,
         regen_modifier=analyzer.regen_constants.modifier,
         regen_modifier_max=analyzer.regen_constants.modifier_max,
+        secondary_skill_level=args.secondary_skill_level or 0,
+        secondary_damage_share=args.secondary_damage_share or 0.0,
     )
     results = analyzer.scan(options)
     initial_rejections = list(analyzer.rejections)
@@ -511,6 +533,9 @@ def main(argv: list[str] | None = None) -> int:
             "level", "group_results", "group_level_span", "content_root",
             "server_root",
         }
+        if args.secondary_damage_share is None:
+            # Profiles without a secondary skill keep their earlier keys.
+            excluded |= {"secondary_skill_level", "secondary_damage_share"}
         profile = {
             key: value for key, value in vars(args).items()
             if key not in excluded
@@ -522,6 +547,9 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"cannot save profile: {exc}") from exc
     if args.json:
         assumptions = asdict(options)
+        if options.secondary_damage_share <= 0.0:
+            # Single-skill output keeps its earlier assumption keys.
+            del assumptions["secondary_skill_level"], assumptions["secondary_damage_share"]
         assumptions["combat_model"] = (
             "melee_simulation" if options.simulate_melee else
             "spell_hits_divided_by_attack_delay" if options.spell else
@@ -558,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
                 for group in group_farming_results(
                     results, options.group_level_span)[:args.top]
             ]
+        if options.secondary_damage_share > 0.0:
+            payload["shared_kill_xp_cap"] = analyzer.experience.shared_kill_cap(
+                options.kill_xp_contributions)
         if options.ranking == "all":
             payload["rankings"] = {
                 label: [asdict(result) for result in sorted(

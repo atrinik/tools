@@ -1736,7 +1736,11 @@ class FarmingAnalyzer:
         danger = max(1.0, damage_taken + danger_bonus)
 
         monster_exp = _integer(attrs.get("exp"))
-        xp = self.experience.kill_xp(options.player_level, level, monster_exp)
+        if options.secondary_damage_share > 0.0:
+            xp = self.experience.shared_kill_xp(
+                options.kill_xp_contributions, level, monster_exp)
+        else:
+            xp = self.experience.kill_xp(options.player_level, level, monster_exp)
         loot = self.treasure.evaluate(attrs.get("randomitems"), level)
         loot += self._explicit_drops(node)
         return MonsterProfile(
@@ -2230,7 +2234,10 @@ class FarmingAnalyzer:
             aggressive_spawns + passive_spawns * options.passive_pull_efficiency
         ) / count
         xp = sum(spawn.weighted("xp") for spawn in spawns)
-        if xp / count < self.experience.kill_cap(options.player_level) * options.minimum_xp_fraction:
+        kill_cap = (self.experience.shared_kill_cap(options.kill_xp_contributions)
+                    if options.secondary_damage_share > 0.0 else
+                    self.experience.kill_cap(options.player_level))
+        if xp / count < kill_cap * options.minimum_xp_fraction:
             self.rejections.append((
                 relpath, f"average XP {xp / count:.0f} below "
                 f"{options.minimum_xp_fraction:.0%} of kill cap"))

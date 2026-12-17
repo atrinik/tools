@@ -27,6 +27,27 @@ python3 -m farming_analyzer 18 --damage-per-attack 48 --attack-delay 0.667 \
 Character level is not necessarily the relevant value. Atrinik awards combat
 XP using the level of the killing skill, so supply that skill level.
 
+When a second combat skill deals part of each kill's damage, for example
+melee after mana runs out, give its level and its average share of the
+damage:
+
+```sh
+python3 -m tools.farming_analyzer 50 --damage-per-attack 34.5 --attack-delay 1.474 \
+  --attack-type fire --secondary-skill-level 45 --secondary-damage-share 0.3
+```
+
+This mirrors the server's `award_kill_exp()` in `server/attack.c`: every skill
+that damaged the monster receives `calc_skill_exp()` at its own level, so
+with its own level-difference multiplier and per-kill cap, weighted by its
+share of the recorded damage and rounded half up. A lower skill is further
+below the monster, so its share can earn more per point of damage, not less.
+The share is an average over the route's kills. Both options are required
+together; the share is greater than 0 and at most 1. `--min-xp-fraction` is
+then measured against the split cap (each skill's cap weighted by its share),
+the text header prints the split, and JSON adds `shared_kill_xp_cap` and the
+two `assumptions` fields. Without the options the output is unchanged.
+`--simulate-hours` trains one skill and rejects a secondary skill.
+
 Useful variants:
 
 ```sh
@@ -1045,6 +1066,13 @@ server ticks with and without Meditation, mid-clear health rests, heal casts
 at the encounter trough, and Sera's level 42 Firestorm build on Old Outpost's
 fire-weak trolls (capped XP, three-hit kills, next-ring AoE share, health
 rest only where damage outlasts the mana rest).
+
+`test_kill_xp_share.py` covers the kill XP split: one skill with all the
+damage matches the single-skill XP, each skill's share uses its own level and
+cap and rounds half up, a share that rounds to zero earns nothing, and on a
+synthetic map the CLI keeps its earlier JSON shape and saved-profile keys
+without the options, applies the split and its cap with them, and validates
+them.
 
 Run the focused regression suite from the repository root:
 
