@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unittest
 from dataclasses import asdict, replace
@@ -163,44 +164,63 @@ class SecondarySkillScanTest(unittest.TestCase):
     def test_min_xp_fraction_uses_the_split_cap(self):
         experience = self.analyzer.experience
         contributions = ((10, 0.5), (5, 0.5))
-        # The brutes cap both skills, so the split average is the split cap,
-        # far below the primary skill's cap.
+        # The brutes cap both skills, so each half earns its skill's rounded
+        # half cap, far below the primary skill's cap.
         average = experience.shared_kill_xp(contributions, 10, 200)
-        self.assertAlmostEqual(experience.shared_kill_cap(contributions), average)
-        # Measured against the primary cap alone the map would be rejected.
+        self.assertEqual(int(experience.kill_cap(10) * 0.5 + 0.5) +
+                         int(experience.kill_cap(5) * 0.5 + 0.5), average)
         self.assertLess(average, 0.6 * experience.kill_cap(10))
-        args = ("--json", "--min-xp-fraction", "0.6")
+        args = ("--json", "--explain-rejected", "--min-xp-fraction", "0.6")
+        # Measured against the primary cap alone, the split map is rejected...
+        with patch.object(ExperienceModel, "shared_kill_cap",
+                          lambda model, _contributions: model.kill_cap(10)):
+            primary_cap = json.loads(self.run_cli(
+                *args, "--secondary-skill-level", "5", "--secondary-damage-share", "0.5"))
+        self.assertEqual([], primary_cap["results"])
+        self.assertIn("of kill cap", primary_cap["rejections"][0]["reason"])
+        # ...but against the split cap it passes.
         split = json.loads(self.run_cli(
             *args, "--secondary-skill-level", "5", "--secondary-damage-share", "0.5"))
         self.assertEqual(1, len(split["results"]))
         self.assertEqual(average, split["results"][0]["avg_xp"])
+        # Without the split the brutes earn the full primary cap and pass too.
+        plain = json.loads(self.run_cli(*args))
+        self.assertEqual(experience.kill_cap(10), plain["results"][0]["avg_xp"])
 
     def test_validation(self):
-        for extra in (("--secondary-skill-level", "5"),
-                      ("--secondary-damage-share", "0.5"),
-                      ("--secondary-skill-level", "5", "--secondary-damage-share", "0"),
-                      ("--secondary-skill-level", "5", "--secondary-damage-share", "1.5"),
-                      ("--secondary-skill-level", "0", "--secondary-damage-share", "0.5"),
-                      ("--secondary-skill-level", "5", "--secondary-damage-share", "0.5",
-                       "--simulate-hours", "1")):
+        for extra, message in (
+                (("--secondary-skill-level", "5"), "must be given together"),
+                (("--secondary-damage-share", "0.5"), "must be given together"),
+                (("--secondary-skill-level", "5", "--secondary-damage-share", "0"),
+                 "greater than 0 and at most 1"),
+                (("--secondary-skill-level", "5", "--secondary-damage-share", "1.5"),
+                 "greater than 0 and at most 1"),
+                (("--secondary-skill-level", "0", "--secondary-damage-share", "0.5"),
+                 "secondary skill level must be between 1 and"),
+                (("--secondary-skill-level", "5", "--secondary-damage-share", "0.5",
+                  "--simulate-hours", "1"), "--simulate-hours trains one skill")):
             with self.subTest(extra=extra), patch("sys.stderr", io.StringIO()):
-                with self.assertRaises(SystemExit):
+                with self.assertRaisesRegex(SystemExit, re.escape(message)):
                     self.run_cli(*extra)
 
-    def test_saved_profiles_keep_their_keys_unless_a_split_is_given(self):
+    def test_saved_profiles_never_keep_the_split(self):
         with tempfile.TemporaryDirectory() as directory:
-            plain = Path(directory) / "plain.json"
             split = Path(directory) / "split.json"
-            self.run_cli("--save-profile", str(plain))
             self.run_cli("--save-profile", str(split), "--secondary-skill-level", "5",
                          "--secondary-damage-share", "0.25")
-            self.assertNotIn("secondary_skill_level", json.loads(plain.read_text()))
             saved = json.loads(split.read_text())
-            self.assertEqual(5, saved["secondary_skill_level"])
-            self.assertEqual(0.25, saved["secondary_damage_share"])
+            # Like the primary level, skill levels are given on each run.
+            self.assertNotIn("level", saved)
+            self.assertNotIn("secondary_skill_level", saved)
+            self.assertNotIn("secondary_damage_share", saved)
             payload = json.loads(self.run_cli("--json", "--profile", str(split)))
+            self.assertNotIn("secondary_damage_share", payload["assumptions"])
+            # The profile still trains the one skill.
+            self.run_cli("--profile", str(split), "--simulate-hours", "0.1")
+            payload = json.loads(self.run_cli(
+                "--json", "--profile", str(split), "--secondary-skill-level", "5",
+                "--secondary-damage-share", "0.25"))
             self.assertEqual(0.25, payload["assumptions"]["secondary_damage_share"])
-
 
 if __name__ == "__main__":
     unittest.main()

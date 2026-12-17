@@ -41,12 +41,21 @@ that damaged the monster receives `calc_skill_exp()` at its own level, so
 with its own level-difference multiplier and per-kill cap, weighted by its
 share of the recorded damage and rounded half up. A lower skill is further
 below the monster, so its share can earn more per point of damage, not less.
-The share is an average over the route's kills. Both options are required
-together; the share is greater than 0 and at most 1. `--min-xp-fraction` is
-then measured against the split cap (each skill's cap weighted by its share),
-the text header prints the split, and JSON adds `shared_kill_xp_cap` and the
-two `assumptions` fields. Without the options the output is unchanged.
-`--simulate-hours` trains one skill and rejects a secondary skill.
+The share is an average over the route's kills, of the hit points actually
+removed: the server records `effective_damage = hp - hp_after`, so the
+finishing blow's overkill does not count. Damage is booked under the skill the
+hitter had chosen when it landed, and two damage sources that used the same
+skill merge into one entry, so give the secondary share only for damage dealt
+under a different skill. Both options are required together; the share is
+greater than 0 and at most 1. `--min-xp-fraction` is then measured against the
+split cap (each skill's cap weighted by its share), the text header prints the
+split, and JSON adds `shared_kill_xp_cap` and the two `assumptions` fields.
+With a split, `avg_xp` (XP/kill), `xp_clear`, `xp_hour` (XP/hr) and `level%`
+are totals across both skills, and `level%` is measured against the primary
+skill's current level span. Without the options the output is unchanged. Like
+the primary level, the two options are not saved by `--save-profile`; give
+them on each run. `--simulate-hours` trains one skill and rejects a secondary
+skill.
 
 Useful variants:
 
@@ -1070,9 +1079,11 @@ rest only where damage outlasts the mana rest).
 `test_kill_xp_share.py` covers the kill XP split: one skill with all the
 damage matches the single-skill XP, each skill's share uses its own level and
 cap and rounds half up, a share that rounds to zero earns nothing, and on a
-synthetic map the CLI keeps its earlier JSON shape and saved-profile keys
-without the options, applies the split and its cap with them, and validates
-them.
+synthetic map the CLI keeps its earlier JSON shape without the options,
+applies the split and its cap with them (a map the primary cap would reject
+passes `--min-xp-fraction` against the split cap), validates them with their
+error messages, and never saves them to a profile, so a profile still works
+with `--simulate-hours`.
 
 Run the focused regression suite from the repository root:
 

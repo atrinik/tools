@@ -532,10 +532,10 @@ def main(argv: list[str] | None = None) -> int:
             "save_profile", "explain_rejected", "simulate_hours", "skill_xp",
             "level", "group_results", "group_level_span", "content_root",
             "server_root",
+            # Skill levels are per run, like the primary level: a saved split
+            # would block --simulate-hours with no flag to turn it off.
+            "secondary_skill_level", "secondary_damage_share",
         }
-        if args.secondary_damage_share is None:
-            # Profiles without a secondary skill keep their earlier keys.
-            excluded |= {"secondary_skill_level", "secondary_damage_share"}
         profile = {
             key: value for key, value in vars(args).items()
             if key not in excluded
