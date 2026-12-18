@@ -874,7 +874,8 @@ honoured: she rests to full before each pull, and a warning counts those
 spots. Pulls keep the spot's fractional size (attacks a clear / packs): a
 pull of 1.5 attacks starts at attacks 0, 1.5, 3, ..., each checked before
 the first attack at or after its start, so the cycle sees as many pulls as
-the patrol. A saved `--profile` keeps `--attack-type` only when it was given, so a
+the patrol, at most one per attack: when one attack clears several packs
+(a pull under one attack), she still rests once per attack. A saved `--profile` keeps `--attack-type` only when it was given, so a
 fixed-damage profile used with `--spell` takes the spell's attack type. `mana_rest_seconds` then includes the
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
