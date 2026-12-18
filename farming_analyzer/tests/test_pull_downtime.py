@@ -63,6 +63,38 @@ class RestEachPullTest(unittest.TestCase):
         self.assertGreater(rest, 0.0)
         self.assertEqual(6.0 * 1.474, active)
 
+    def test_fractional_pulls_rest_once_a_pull(self):
+        # Pulls start every pull_attacks attacks on a fractional schedule,
+        # so a 30-cast lap of 1.2-cast pulls rests 25 times, not 15.
+        each = caster(rest_each_pull=True, mana_crystal=0.0)
+
+        def rest(size: float) -> float:
+            return self.cycle(30.0, 0.0, each, 0.0, (size, 0.0))[1]
+
+        # Whole-cast pulls give each rest's cost by the casts before it.
+        one, two, three = rest(1.0) / 30, rest(2.0) / 15, rest(3.0) / 10
+        # 1.2: pulls at 0, 1.2, 2.4, 3.6, 4.8 rest after 2, 1, 1, 1, 1 casts.
+        self.assertAlmostEqual(5 * two + 20 * one, rest(1.2), delta=0.13)
+        # 1.5: alternately 2 and 1 casts; 2.5: alternately 3 and 2.
+        self.assertAlmostEqual(10 * two + 10 * one, rest(1.5), delta=0.13)
+        self.assertAlmostEqual(6 * three + 6 * two, rest(2.5), delta=0.13)
+        # More, smaller pulls rest longer at every size.
+        sizes = (1.0, 1.01, 1.2, 1.5, 2.0, 2.5, 3.0)
+        rests = [rest(size) for size in sizes]
+        self.assertEqual(rests, sorted(rests, reverse=True))
+        self.assertEqual(len(set(rests)), len(rests))
+
+    def test_rest_health_checks_each_fractional_pull(self):
+        # 10 HP an attack less a little regeneration, 1.2-attack pulls
+        # (12 HP), floor 70: the pull starting at 2.4 is checked at attack 3
+        # with about 70 HP and would end under the floor, so she rests
+        # there; rounded-up pulls (0, 2, 4) skipped it and rested at 4.
+        melee = options(melee_damage=50, weapon_class=40, weapon_speed=2.0,
+                        player_attacks=(("slash", 100),), max_health=100.0,
+                        health_regen=1.2, meditation=True, rest_health=0.7)
+        _active, _rest, burst = self.cycle(8.0, 0.0, melee, 10.0, (1.2, 0.0))
+        self.assertEqual(3.0, burst)
+
 
 class PullWalkTest(unittest.TestCase):
     def test_walk_seconds_follow_the_route_tile_time(self):
@@ -140,17 +172,32 @@ class PullDowntimeCliTest(unittest.TestCase):
         self.assertIn("pull walk 8 tiles (2.0s); rest to full before each pull;", text)
 
     def test_validation(self):
-        for extra in (("--pull-walk-tiles", "-1"),):
-            with self.subTest(extra=extra), patch("sys.stderr", io.StringIO()):
-                with self.assertRaises(SystemExit):
-                    self.run_cli(*extra)
+        with patch("sys.stderr", io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "^pull walk tiles cannot be negative$"):
+                self.run_cli("--pull-walk-tiles", "-1")
         base = ["10", "--damage-per-attack", "6", "--attack-delay", "1",
                 "--path", "forest", "--content-root", self.directory.name,
                 "--server-root", str(SERVER_ROOT)]
-        for extra in (["--rest-each-pull"], ["--pull-walk-tiles", "4"]):
+        for extra, message in (
+                (["--rest-each-pull"], "^--rest-each-pull requires mana simulation, "
+                                       "or --health-regen with --max-health$"),
+                (["--pull-walk-tiles", "4"], "^--pull-walk-tiles requires --character-speed$")):
             with self.subTest(extra=extra), patch("sys.stdout", io.StringIO()):
-                with self.assertRaises(SystemExit):
+                with self.assertRaisesRegex(SystemExit, message):
                     main(base + extra)
+
+    def test_no_rest_each_pull_overrides_a_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "each.json"
+            self.run_cli("--save-profile", str(profile), "--rest-each-pull")
+            self.assertTrue(json.loads(profile.read_text())["rest_each_pull"])
+            loaded = json.loads(self.run_cli("--json", "--profile", str(profile)))
+            self.assertTrue(loaded["assumptions"]["rest_each_pull"])
+            off = json.loads(self.run_cli("--json", "--profile", str(profile),
+                                          "--no-rest-each-pull"))
+            self.assertNotIn("rest_each_pull", off["assumptions"])
+            plain = json.loads(self.run_cli("--json"))
+            self.assertEqual(plain["results"], off["results"])
 
     def test_saved_profiles_keep_their_keys_unless_downtime_is_given(self):
         with tempfile.TemporaryDirectory() as directory:

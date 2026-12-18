@@ -479,7 +479,11 @@ class FarmingAnalyzer:
                     advance(tick, resting=True)
                 continue
             if starts_pull:
-                next_pull = attacks_done + pull_attacks
+                # Keep the fractional schedule: pulls start every
+                # pull_attacks attacks, checked at the first attack at or
+                # after each start, so the pull count matches the
+                # patrol's (kills / targets) instead of rounding up.
+                next_pull = (math.floor((attacks_done + 1e-9) / pull_attacks) + 1) * pull_attacks
             native -= cost
             hp -= damage
             attacks_done += unit

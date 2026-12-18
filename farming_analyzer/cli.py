@@ -181,10 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="mana one pull may spend on heals (default: --mana-reserve)")
     parser.add_argument("--kite-distance", type=int, default=4,
                         help="tiles a kiting style moves around its pull square (default: 4)")
-    parser.add_argument("--rest-each-pull", action="store_true",
+    parser.add_argument("--rest-each-pull", action=argparse.BooleanOptionalAction,
+                        default=False,
                         help="rest to full mana (and health with --health-regen) before every "
                              "pull, restarting Meditation's ramp, instead of only when the "
-                             "next attack cannot be paid")
+                             "next attack cannot be paid; --no-rest-each-pull turns a "
+                             "profile's off")
     parser.add_argument("--pull-walk-tiles", type=int, default=0, metavar="TILES",
                         help="tiles walked per pull beyond the spawn patrol, such as luring "
                              "a pack and kiting it back; each costs a move at "
