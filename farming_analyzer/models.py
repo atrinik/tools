@@ -276,6 +276,14 @@ class AnalysisOptions:
     regen_sp_rate: float = 1200.0
     regen_modifier: float = 10.0
     regen_modifier_max: float = 10.0
+    # A second combat skill that deals part of each kill's damage (for
+    # example melee after mana runs out): its level and its average share of
+    # the damage. The server splits kill XP between the skills by damage
+    # share, each at its own level (attack.c award_kill_exp). A share of 0
+    # leaves every kill to ``player_level``.
+    secondary_skill_level: int = 0
+    secondary_damage_share: float = 0.0
+
     # Pull downtime: rest to full mana (and health, when modelled) before
     # every pull instead of only when the next attack cannot be paid, so
     # Meditation's ramp restarts at each rest; and tiles walked per pull
@@ -283,6 +291,14 @@ class AnalysisOptions:
     # costing a move at ``character_speed``.
     rest_each_pull: bool = False
     pull_walk_tiles: int = 0
+
+    @property
+    def kill_xp_contributions(self) -> tuple[tuple[int, float], ...]:
+        """``(skill level, damage share)`` of each skill that damages a kill."""
+        if self.secondary_damage_share <= 0.0:
+            return ((self.player_level, 1.0),)
+        return ((self.player_level, 1.0 - self.secondary_damage_share),
+                (self.secondary_skill_level, self.secondary_damage_share))
 
     @property
     def heal_casts(self) -> int:

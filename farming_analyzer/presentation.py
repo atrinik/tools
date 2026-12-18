@@ -203,6 +203,11 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
         f"HP {f'{options.max_health:g}' if options.max_health > 0.0 else 'not supplied'}",
         f"Excluded regions: {', '.join(options.excluded_regions) or 'none'}",
         f"Kill XP cap: {experience.kill_cap(options.player_level):,}; {score_description}",
+        *([f"Kill XP split: {1.0 - options.secondary_damage_share:.0%} of damage at skill "
+           f"L{options.player_level}, {options.secondary_damage_share:.0%} at skill "
+           f"L{options.secondary_skill_level} (cap "
+           f"{experience.shared_kill_cap(options.kill_xp_contributions):,.0f} per kill)"]
+          if options.secondary_damage_share > 0.0 else []),
         (f"Presentation: grouped by exact region and {options.group_level_span}-level "
          "monster tier; each row is the best representative route"
          if options.group_results else

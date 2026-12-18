@@ -1,6 +1,7 @@
 """Mirror the classic server's source-derived experience calculations."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,3 +114,28 @@ class ExperienceModel:
         raw = int(monster_exp * self.level_exp[monster_level] *
                   self.level_difference(player_level, monster_level))
         return min(raw, self.kill_cap(player_level))
+
+    def shared_kill_xp(self, contributions: Sequence[tuple[int, float]],
+                       monster_level: int, monster_exp: int) -> int:
+        """Kill XP split across the skills that damaged the monster.
+
+        Mirrors ``award_kill_exp()`` in the server's attack.c: each skill
+        that dealt damage receives ``calc_skill_exp()`` at its own level
+        (so with its own per-kill cap), weighted by its share of the
+        recorded damage and rounded half up; skills whose weighted XP
+        rounds to zero receive nothing. ``contributions`` holds
+        ``(skill_level, damage_share)`` pairs whose shares sum to 1.
+        """
+        total = 0
+        for level, share in contributions:
+            if share <= 0.0:
+                continue
+            exp = int(self.kill_xp(level, monster_level, monster_exp) * share + 0.5)
+            if exp > 0:
+                total += exp
+        return total
+
+    def shared_kill_cap(self, contributions: Sequence[tuple[int, float]]) -> float:
+        """Most XP one kill can grant when damage is split as given."""
+        return sum(self.kill_cap(level) * share
+                   for level, share in contributions if share > 0.0)
