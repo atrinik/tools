@@ -871,10 +871,38 @@ share of the bar, or less than the spot's expected pull need
 (`encounter_need`), whichever is more; a full bar always starts a pull. Where
 one pull costs more than the bar allows above that share, the share cannot be
 honoured: she rests to full before each pull, and a warning counts those
-spots. A saved `--profile` keeps `--attack-type` only when it was given, so a
+spots. Pulls keep the spot's fractional size (attacks a clear / packs): a
+pull of 1.5 attacks starts at attacks 0, 1.5, 3, ..., each checked before
+the first attack at or after its start, so the cycle sees as many pulls as
+the patrol, at most one per attack: when one attack clears several packs
+(a pull under one attack), she still rests once per attack. A saved `--profile` keeps `--attack-type` only when it was given, so a
 fixed-damage profile used with `--spell` takes the spell's attack type. `mana_rest_seconds` then includes the
 time spent waiting for health. With `--meditation` and no mana simulation,
 the ramp applies to health alone.
+
+Two options charge the downtime of a pull. `--rest-each-pull` (with mana
+simulation, or `--health-regen` and `--max-health`) rests to full mana,
+crystal and health before every pull rather than only when the next attack
+cannot be paid. Every cast resets the Meditation clock, so the many short
+rests ramp less than one long one and cost more time; without Meditation the
+cost is only tick rounding. A profile's `--rest-each-pull` is turned off with
+`--no-rest-each-pull`. It changes nothing where the lap has no rest cycle:
+with `--health-regen` and `--max-health` alone (no mana simulation), the
+cycle runs only with a time per attack (`--attack-delay` or a melee weapon
+speed) and incoming damage, so a spot nothing hurts, or a fixed-DPS profile
+without an attack delay, has nothing to rest for. `--pull-walk-tiles TILES` (with
+`--character-speed`) adds the tiles walked per pull beyond the spawn patrol,
+such as luring a pack and kiting it back (about twice `--kite-distance` for an
+AoE kite). A move takes `tick / speed` seconds, the route model's tile time,
+and a lap walks them only for the pulls its ready monsters make. The patrol
+solve keeps both honest: a longer lap lets more spawns renew, so the kill rate
+falls by less than the added time. Neither changes the output when omitted.
+Kill rates from different option combinations can differ by a fraction of a
+kill an hour in either direction, such as a slight rise when a rest is
+added: that is the patrol solve's convergence and the server-tick rounding of
+rests, not a modelled gain.
+Travel to and from the spot, town trips, recalls and fights on approach maps
+are outside the spot model.
 
 In a fight, health regenerates at the base rate (every hit and cast resets the
 Meditation clock), so the encounter model's healing is
@@ -1045,6 +1073,14 @@ server ticks with and without Meditation, mid-clear health rests, heal casts
 at the encounter trough, and Sera's level 42 Firestorm build on Old Outpost's
 fire-weak trolls (capped XP, three-hit kills, next-ring AoE share, health
 rest only where damage outlasts the mana rest).
+
+`test_pull_downtime.py` covers `--rest-each-pull` (the pull size is unused
+without it, short rests restart Meditation, linear regeneration costs only
+rounding, an oversized pull still ends, fractional pull sizes rest once a
+pull, as does `--rest-health`'s floor, and `--no-rest-each-pull` overrides a
+profile) and `--pull-walk-tiles` (tile time,
+walking only for the expected pulls), and their CLI output, validation and
+saved profiles on a synthetic map.
 
 Run the focused regression suite from the repository root:
 
