@@ -189,6 +189,16 @@ def build_parser() -> argparse.ArgumentParser:
                         help="mana one pull may spend on heals (default: --mana-reserve)")
     parser.add_argument("--kite-distance", type=int, default=4,
                         help="tiles a kiting style moves around its pull square (default: 4)")
+    parser.add_argument("--rest-each-pull", action=argparse.BooleanOptionalAction,
+                        default=False,
+                        help="rest to full mana (and health with --health-regen) before every "
+                             "pull, restarting Meditation's ramp, instead of only when the "
+                             "next attack cannot be paid; --no-rest-each-pull turns a "
+                             "profile's off")
+    parser.add_argument("--pull-walk-tiles", type=int, default=0, metavar="TILES",
+                        help="tiles walked per pull beyond the spawn patrol, such as luring "
+                             "a pack and kiting it back; each costs a move at "
+                             "--character-speed (default: 0)")
     parser.add_argument("--ignore-encounters", dest="model_encounters", action="store_false",
                         help="skip the encounter model and its fields")
     parser.add_argument("--include-static", action="store_true",
@@ -431,6 +441,14 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("healing per second cannot be negative")
     if not (1 <= args.kite_distance <= 12):
         raise SystemExit("kite-distance must be between 1 and 12")
+    if args.rest_each_pull and not (simulate_mana or (args.health_regen > 0.0 and
+                                                      args.max_health is not None)):
+        raise SystemExit(
+            "--rest-each-pull requires mana simulation, or --health-regen with --max-health")
+    if args.pull_walk_tiles < 0:
+        raise SystemExit("pull walk tiles cannot be negative")
+    if args.pull_walk_tiles and args.character_speed is None:
+        raise SystemExit("--pull-walk-tiles requires --character-speed")
     if args.combat_style and not args.model_encounters:
         raise SystemExit("--combat-style requires the encounter model; drop --ignore-encounters")
     if args.approach_origins_only and not args.approach_origin:
@@ -521,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
         regen_modifier_max=analyzer.regen_constants.modifier_max,
         secondary_skill_level=args.secondary_skill_level or 0,
         secondary_damage_share=args.secondary_damage_share or 0.0,
+        rest_each_pull=args.rest_each_pull,
+        pull_walk_tiles=args.pull_walk_tiles,
     )
     results = analyzer.scan(options)
     initial_rejections = list(analyzer.rejections)
@@ -536,6 +556,11 @@ def main(argv: list[str] | None = None) -> int:
             # would block --simulate-hours with no flag to turn it off.
             "secondary_skill_level", "secondary_damage_share",
         }
+        # Profiles without pull downtime keep their earlier keys.
+        if not args.rest_each_pull:
+            excluded.add("rest_each_pull")
+        if not args.pull_walk_tiles:
+            excluded.add("pull_walk_tiles")
         profile = {
             key: value for key, value in vars(args).items()
             if key not in excluded
@@ -550,6 +575,11 @@ def main(argv: list[str] | None = None) -> int:
         if options.secondary_damage_share <= 0.0:
             # Single-skill output keeps its earlier assumption keys.
             del assumptions["secondary_skill_level"], assumptions["secondary_damage_share"]
+        # Without pull downtime the assumptions keep their earlier keys.
+        if not options.rest_each_pull:
+            del assumptions["rest_each_pull"]
+        if not options.pull_walk_tiles:
+            del assumptions["pull_walk_tiles"]
         assumptions["combat_model"] = (
             "melee_simulation" if options.simulate_melee else
             "spell_hits_divided_by_attack_delay" if options.spell else

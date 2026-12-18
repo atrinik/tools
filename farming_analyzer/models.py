@@ -284,6 +284,14 @@ class AnalysisOptions:
     secondary_skill_level: int = 0
     secondary_damage_share: float = 0.0
 
+    # Pull downtime: rest to full mana (and health, when modelled) before
+    # every pull instead of only when the next attack cannot be paid, so
+    # Meditation's ramp restarts at each rest; and tiles walked per pull
+    # beyond the spawn patrol (luring the pack and kiting it back), each
+    # costing a move at ``character_speed``.
+    rest_each_pull: bool = False
+    pull_walk_tiles: int = 0
+
     @property
     def kill_xp_contributions(self) -> tuple[tuple[int, float], ...]:
         """``(skill level, damage share)`` of each skill that damages a kill."""
@@ -328,6 +336,14 @@ class AnalysisOptions:
         if self.simulate_melee and self.weapon_speed:
             return float(self.weapon_speed)
         return 0.0
+
+    @property
+    def pull_walk_seconds(self) -> float:
+        """Seconds of ``pull_walk_tiles`` moves per pull: a move takes one
+        server tick at displayed speed 1, the route model's tile time."""
+        if self.pull_walk_tiles <= 0 or self.character_speed <= 0.0:
+            return 0.0
+        return self.pull_walk_tiles * self.server_tick_seconds / self.character_speed
 
     @property
     def stored_mana(self) -> float:

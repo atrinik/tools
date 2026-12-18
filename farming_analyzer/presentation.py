@@ -188,6 +188,8 @@ def render_text(results: list[MapResult], options: AnalysisOptions, limit: int,
         f"Atrinik farming ranking — combat skill level {options.player_level}",
         f"Time {options.at_minute // 60:02d}:{options.at_minute % 60:02d}; {offense}; "
         f"spawn-check overhead {options.seconds_per_kill:g}s; "
+        f"{f'pull walk {options.pull_walk_tiles} tiles ({options.pull_walk_seconds:.1f}s); ' if options.pull_walk_seconds else ''}"
+        f"{'rest to full before each pull; ' if options.rest_each_pull else ''}"
         f"map overhead {options.seconds_per_map:g}s",
         (f"Combat style: {options.combat_style}; healing "
          f"{options.healing_per_second + options.health_regen:g} HP/s"
