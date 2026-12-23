@@ -118,6 +118,12 @@ def cone_hits(strength: int, ring: int) -> int:
     return (strength + 1 - ring) // 2 + 1
 
 
+def level_damage(level: float) -> float:
+    """``LEVEL_DAMAGE()`` (``include/living.h``): spell and arrow damage
+    by the attacker's level."""
+    return 0.75 + level * 0.25 if level > 0 else 1.0
+
+
 def full_hit_reach(strength: int) -> int:
     """The farthest ring that still takes a cone's most hits (its first ring's)."""
     most = cone_hits(strength, 1)

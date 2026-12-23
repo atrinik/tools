@@ -11,7 +11,9 @@ from typing import Iterable
 
 from .config import (
     ABILITY_TYPE,
+    ARROW_TYPE,
     ATTACK_TYPES,
+    BOW_TYPE,
     CONE_TYPE,
     CONSUMABLE_TYPES,
     EXIT_TYPE,
@@ -33,6 +35,8 @@ from .experience import ExperienceModel
 from .spells import (
     SpellEntry,
     SpellModel,
+    cone_hits,
+    level_damage,
     read_regen_constants,
     read_skill_time,
     read_spell_entries,
@@ -77,6 +81,14 @@ class ApproachThreat:
 TILE_DIRECTIONS = ((0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1))
 TILE_INDEX = {direction: index for index, direction in enumerate(TILE_DIRECTIONS)}
 TILED_UP, TILED_DOWN = 8, 9
+# An AI action with an enemy in sight fires a readied bow one time in this
+# many, after its one in ``Dex`` roll (types/monster.c process_func()).
+BOW_ACTIONS = 4
+# Spells that fire copies of another one, whose damage each copy does
+# (spell_util.c cast_spell(), fire_swarm()). Only one copy flies straight at
+# the target, so one is counted.
+SWARM_SPELLS = {"bullet swarm": "magic bullet", "bullet storm": "magic bullet",
+                "meteor swarm": "meteor", "frost nova": "asteroid"}
 # Displayed speed assumed for the encounter model without --character-speed.
 DEFAULT_CHARACTER_SPEED = 1.0
 
@@ -1556,9 +1568,7 @@ class FarmingAnalyzer:
         # bound is converted to int before the inclusive server RNG call.
         low_roll = int(damage * 0.8 + 1.0)
         rolled_damage = (min(low_roll, damage) + damage) / 2.0
-        if level > options.character_level:
-            difference = level - options.character_level
-            rolled_damage *= 1.0 + 0.5 * difference / min(20, options.character_level)
+        rolled_damage *= self._level_gap(level, options)
 
         attacks = tuple(
             (attack, max(0, _integer(attrs.get(f"attack_{attack}"))))
@@ -1584,6 +1594,94 @@ class FarmingAnalyzer:
         else:
             damage_taken = damage_second * fight_seconds
         return expected_hit, hit_chance, attacks_second, damage_second, damage_taken
+
+    @staticmethod
+    def _level_gap(level: int, options: AnalysisOptions) -> float:
+        """attack_hit_internal(): how much harder any hit of a monster (melee,
+        spell or arrow) lands on a character below its level."""
+        difference = max(0, level - options.character_level)
+        return 1.0 + 0.5 * difference / min(20, options.character_level)
+
+    def _ranged_threat(self, node: dict, attrs: dict[str, str], level: int,
+                       options: AnalysisOptions) -> tuple[float, float]:
+        """Damage per second a monster deals with spells and arrows, and the
+        damage of one volley (one cast plus one arrow).
+
+        ``types/monster.c`` ``process_func()``: on an AI action with an enemy
+        in sight, one in ``Dex`` tries a spell and, failing that, one in
+        ``Dex * 4`` fires a bow. After a cast the next waits for the
+        ability's ``last_grace`` plus the monster's ``magic`` actions (the
+        last of them may cast again), and the ability is picked at random,
+        weighted by ``maxsp`` (``monster_choose_random_spell()``), so a heal
+        among them takes its share of the casts. A spell does ``bdam`` times
+        LEVEL_DAMAGE (``SP_level_dam_adjust()``, 80-100% rolled), and a cone
+        hits several times (``cone_hits``; adjacent or one step off). An
+        arrow does the bow's and its own ``dam + magic`` times LEVEL_DAMAGE
+        (``arrow_get_damage()``; the item condition, which takes up to a
+        fifth off, is not applied). None of them roll to hit. A spell pool
+        grows with the level (``maxsp * (level + 1)``), so only a monster
+        without one never casts.
+        """
+        dexterity = _integer(attrs.get("dex"))
+        if dexterity <= 0:
+            return 0.0, 0.0
+        slow = attrs.get("slow_move") == "1"
+        # stand_still stops the walk, not the attacks.
+        actions = abs(_number(attrs.get("speed"))) * (3.0 if slow else 4.0) / self.tick_seconds
+        protections = dict(options.player_protections)
+        gap = self._level_gap(level, options)
+
+        def rolled(damage: float, source: dict[str, str]) -> float:
+            attacks = tuple((attack, _integer(source.get(f"attack_{attack}")))
+                            for attack in SERVER_ATTACK_TYPES)
+            return self._typed_damage(damage * 0.9 * gap, attacks, protections)
+
+        children = [merged_attrs(child, self.archetypes)
+                    for child in node.get("children", [])]
+        total = volley = 0.0
+        if attrs.get("can_cast_spell") == "1" and _integer(attrs.get("maxsp")) > 0:
+            table, entries = self._spells(), self.spell_entries()
+            weights = damage = grace = 0.0
+            for child in children:
+                index = _integer(child.get("sp"))
+                if (_integer(child.get("type")) != ABILITY_TYPE or
+                        not 0 <= index < len(table)):
+                    continue
+                weight = max(1, _integer(child.get("maxsp")))
+                weights += weight
+                grace += weight * max(0, _integer(child.get("last_grace")))
+                name = table[index][0].casefold()
+                name = SWARM_SPELLS.get(name, name)
+                cast_arch = next((arch for spell, arch in table
+                                  if spell.casefold() == name), "")
+                entry = entries.get(name)
+                cast = self.archetypes.get(cast_arch, {}).get("attrs", {})
+                if entry is None or entry.bdam <= 0:
+                    continue
+                hits = (cone_hits(entry.bdur, 1)
+                        if _integer(cast.get("type")) == CONE_TYPE else 1)
+                damage += weight * hits * rolled(entry.bdam * level_damage(level), cast)
+            if damage:
+                delay = grace / weights + max(0, _integer(attrs.get("magic")))
+                cycle = dexterity + max(0.0, delay - 1.0)
+                volley += damage / weights
+                total += actions / cycle * damage / weights
+        if attrs.get("can_use_bow") == "1":
+            bow = next((child for child in children
+                        if _integer(child.get("type")) == BOW_TYPE), {})
+            race = bow.get("race", "arrows")
+            arrow = next((child for child in children
+                          if _integer(child.get("type")) == ARROW_TYPE and
+                          child.get("race") == race), None)
+            if arrow is None:
+                # Its ammunition comes from its treasure list.
+                arrow = self.archetypes.get("arrow", {}).get("attrs", {})
+            points = sum(_integer(item.get(key)) for item in (bow, arrow)
+                         for key in ("dam", "magic"))
+            shot = rolled(max(0, points) * level_damage(level), arrow)
+            volley += shot
+            total += actions / (dexterity * BOW_ACTIONS) * shot
+        return total, volley
 
     def _levels(self, attrs: dict[str, str], map_difficulty: int) -> list[int]:
         base_level = max(1, min(200, _integer(attrs.get("level"), 1)))
@@ -1634,6 +1732,9 @@ class FarmingAnalyzer:
             round(sum(p.aggro_radius for p in profiles) / count),
             loot, flags,
             sum(p.attacks_to_kill for p in profiles) / count,
+            ranged_damage_second=sum(p.ranged_damage_second for p in profiles) / count,
+            ranged_volley=sum(p.ranged_volley for p in profiles) / count,
+            ranged_charge=sum(p.ranged_charge for p in profiles) / count,
         )
         self._encounter_traits(node, attrs, profile)
         return profile
@@ -1691,9 +1792,6 @@ class FarmingAnalyzer:
         hp = max_hp if authored_hp < 0 else min(max_hp, authored_hp)
         base_damage = max(0, _integer(attrs.get("dam")))
 
-        def level_damage(value: float) -> float:
-            return 0.75 + value * 0.25 if value > 0 else 1.0
-
         damage = int(base_damage * (
             level_damage(level) + max(level_damage(level / 3.0) - 0.75, 0.0)
         ) * (0.925 + 0.05 * (level / 10.0)) / 10.0)
@@ -1731,6 +1829,8 @@ class FarmingAnalyzer:
         if attrs.get("can_use_bow") == "1":
             flags.append("ranged")
             danger_bonus += 12.0
+        ranged_charge = danger_bonus
+        ranged_dps, volley = self._ranged_threat(node, attrs, level, options)
         # `is_neutral` is alignment metadata, not an aggression control. Only
         # the server's `unaggressive` flag proves that a monster will wait for
         # the player to initiate combat.
@@ -1760,7 +1860,9 @@ class FarmingAnalyzer:
             player_attacks_second, player_damage_second, kill_seconds, damage,
             expected_hit, hit_chance, attacks_second, damage_second, damage_taken, danger,
             max(0, _integer(attrs.get("item_power"))), loot,
-            tuple(sorted(set(flags))), attacks_to_kill)
+            tuple(sorted(set(flags))), attacks_to_kill,
+            ranged_damage_second=ranged_dps, ranged_volley=volley,
+            ranged_charge=ranged_charge)
 
     def _explicit_drops(self, monster: dict) -> Loot:
         result = Loot()
@@ -2005,7 +2107,14 @@ class FarmingAnalyzer:
         dominant = max(candidates, key=lambda item: item[0])[1]
         kills = [profile.kill_seconds for _probability, profile in candidates]
         kill_seconds = average("kill_seconds") if all(map(math.isfinite, kills)) else math.inf
-        bonus = sum(probability * max(0.0, profile.danger - profile.damage_taken)
+        # Spells and arrows are charged as damage over the fight plus one
+        # volley, which lands before any healing can answer it, instead of
+        # the ranking's flat ``ranged_charge``; that stays for a monster
+        # whose ranged damage is unknown.
+        bonus = sum(probability * (
+                        max(0.0, profile.danger - profile.damage_taken - profile.ranged_charge) +
+                        profile.ranged_volley if profile.ranged_damage_second > 0.0 else
+                        max(0.0, profile.danger - profile.damage_taken))
                     for probability, profile in candidates
                     if math.isfinite(profile.damage_taken)) / total
         signals = self._signal_table()
@@ -2042,6 +2151,7 @@ class FarmingAnalyzer:
             x=spawn.x + ox, y=spawn.y + oy, name=dominant.name,
             level=round(average("level")), aggressive=spawn.aggressive_probability,
             radius=round(average("aggro_radius")), dps=average("damage_second"),
+            ranged_dps=average("ranged_damage_second"),
             kill_seconds=kill_seconds, bonus=bonus,
             map_path=self.map_root.relative_to(self.root).as_posix() + key,
             local_x=spawn.x, local_y=spawn.y, own_map=own_map,

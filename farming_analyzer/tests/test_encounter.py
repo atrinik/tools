@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from farming_analyzer import encounter as enc
 from farming_analyzer.analyzer import read_spell_table
+from farming_analyzer.models import SpawnProfile
 from farming_analyzer import (
     SERVER_ROOT,
     AnalysisOptions,
@@ -74,6 +75,20 @@ class PullNeedTest(unittest.TestCase):
         self.assertAlmostEqual(0.875, enc.blended_safety(1.0, 0.5))
         self.assertEqual("easy", enc.rating(0.9))
         self.assertEqual("deadly", enc.rating(0.1))
+
+
+class RangedDamageTest(unittest.TestCase):
+    def test_ranged_damage_adds_to_melee_and_kiting_does_not_avoid_it(self):
+        quiet, _options = model([spawn(12, 12, dps=2.0)])
+        shooter = spawn(12, 12, dps=2.0, ranged_dps=5.0, caster=True)
+        self.assertAlmostEqual(40.0, quiet.need)
+        self.assertAlmostEqual(140.0, model([shooter])[0].need)
+        self.assertGreaterEqual(model([shooter], style="ranged-kite")[0].need, 100.0)
+
+    def test_an_unkillable_shooter_is_not_harmless(self):
+        still = spawn(12, 12, dps=0.0, kill_seconds=math.inf)
+        self.assertTrue(enc.unkillable_harmless(still))
+        self.assertFalse(enc.unkillable_harmless(replace(still, ranged_dps=1.0)))
 
 
 class TerrainTest(unittest.TestCase):
@@ -398,10 +413,77 @@ exp 200
 end
 Object ability_firestorm
 type 110
+last_grace 7
 sp {firestorm_index}
 end
+Object ability_minor_healing
+type 110
+last_grace 7
+sp {minor_healing_index}
+end
+Object ability_magic_bullet
+type 110
+last_grace 7
+sp {magic_bullet_index}
+end
+Object ability_bullet_storm
+type 110
+last_grace 7
+sp {bullet_storm_index}
+end
+Object bullet
+attack_magic 100
+end
 Object {firestorm_arch}
+type 88
 attack_fire 100
+end
+Object pyromancer
+name pyromancer
+type 80
+monster 1
+level 10
+maxhp 60
+maxsp 10
+dam 20
+wc 10
+ac 1
+dex 2
+magic 1
+speed 0.05
+weapon_speed 1
+item_power 4
+can_cast_spell 1
+faction monsters
+exp 200
+end
+Object archer
+name archer
+type 80
+monster 1
+level 10
+maxhp 60
+dam 20
+wc 10
+ac 1
+dex 2
+speed 0.05
+weapon_speed 1
+item_power 4
+can_use_bow 1
+faction monsters
+exp 200
+end
+Object bow
+type 14
+race arrows
+dam 1
+end
+Object arrow
+type 13
+race arrows
+dam 3
+attack_pierce 100
 end
 Object slowpoke
 name slowpoke
@@ -426,8 +508,11 @@ def spell_archetypes() -> str:
     """The test archetypes, with firestorm's index and cast archetype read
     from the server's spell table rather than assumed."""
     table = read_spell_table(SERVER_ROOT)
-    index = next(number for number, (name, _arch) in enumerate(table) if name == "firestorm")
-    return ARCHETYPES.format(firestorm_index=index, firestorm_arch=table[index][1])
+    index = {name: number for number, (name, _arch) in enumerate(table)}
+    return ARCHETYPES.format(
+        firestorm_index=index["firestorm"], firestorm_arch=table[index["firestorm"]][1],
+        minor_healing_index=index["minor healing"], magic_bullet_index=index["magic bullet"],
+        bullet_storm_index=index["bullet storm"])
 
 SIZE = 24
 
@@ -535,6 +620,74 @@ class AnalyzerEncounterTest(unittest.TestCase):
         self.assertEqual(["fire"], casters[0]["damage_types"])
         self.assertEqual(["firestorm"], casters[0]["spells"])
         self.assertEqual(set(), self.analyzer.source_warnings)
+
+    def profile(self, arch: str, *children: str, options=None, **attrs):
+        node = {"arch": arch, "attrs": {key: [value] for key, value in attrs.items()},
+                "children": [{"arch": child, "attrs": {}, "children": []}
+                             for child in children]}
+        return self.analyzer._monster_profile(node, 10, options or self.options())
+
+    def test_a_caster_deals_its_spell_over_the_fight(self):
+        entry = self.analyzer.spell_entries()["firestorm"]
+        profile = self.profile("pyromancer", "ability_firestorm")
+        # Level 10: 0.75 + 10 / 4; rolled 80-100%; a cone hits its first ring
+        # 3 times. One cast every 2 (Dex) + 7 (ability) + 1 (magic) - 1 actions.
+        cast = entry.bdam * 3.25 * 0.9 * 3
+        self.assertAlmostEqual(cast, profile.ranged_volley)
+        self.assertAlmostEqual(cast * (0.05 * 4 / 0.125) / 9, profile.ranged_damage_second)
+        guarded = self.profile("pyromancer", "ability_firestorm", options=self.options(
+            player_protections=(("fire", 50),)))
+        self.assertAlmostEqual(cast / 2, guarded.ranged_volley)
+
+    def test_ranged_damage_grows_with_the_level_gap(self):
+        even = self.profile("pyromancer", "ability_firestorm")
+        # Level 10 against level 5: + 1/2 * 5 / min(20, 5).
+        above = self.profile("pyromancer", "ability_firestorm",
+                             options=self.options(character_level=5))
+        self.assertAlmostEqual(even.ranged_volley * 1.5, above.ranged_volley)
+        self.assertAlmostEqual(even.ranged_damage_second * 1.5, above.ranged_damage_second)
+
+    def test_a_heal_takes_its_share_of_the_casts(self):
+        alone = self.profile("pyromancer", "ability_firestorm")
+        mixed = self.profile("pyromancer", "ability_firestorm", "ability_minor_healing")
+        self.assertAlmostEqual(alone.ranged_volley / 2, mixed.ranged_volley)
+        self.assertAlmostEqual(alone.ranged_damage_second / 2, mixed.ranged_damage_second)
+        self.assertEqual(0.0, self.profile(
+            "pyromancer", "ability_minor_healing").ranged_damage_second)
+
+    def test_a_bullet_storm_does_a_magic_bullets_damage(self):
+        storm = self.profile("pyromancer", "ability_bullet_storm")
+        self.assertGreater(storm.ranged_volley, 0.0)
+        self.assertAlmostEqual(self.profile(
+            "pyromancer", "ability_magic_bullet").ranged_volley, storm.ranged_volley)
+
+    def test_an_archer_shoots_one_action_in_four_dex(self):
+        profile = self.profile("archer", "bow", "arrow")
+        shot = (1 + 3) * 3.25 * 0.9
+        self.assertAlmostEqual(shot, profile.ranged_volley)
+        self.assertAlmostEqual(shot * (0.05 * 4 / 0.125) / 8, profile.ranged_damage_second)
+        # Arrows from its treasure list count as the plain arrow.
+        self.assertAlmostEqual(shot, self.profile("archer", "bow").ranged_volley)
+
+    def test_a_monster_that_cannot_shoot_keeps_the_flat_charge(self):
+        # No Dex (the server never rolls), no spell, no mana.
+        for profile in (self.profile("mage", "ability_firestorm"),
+                        self.profile("pyromancer"),
+                        self.profile("pyromancer", "ability_firestorm", maxsp="0")):
+            self.assertEqual(0.0, profile.ranged_damage_second)
+            self.assertEqual(20.0, profile.ranged_charge)
+        self.assertEqual(0.0, self.profile("brute").ranged_charge)
+
+    def test_ranged_damage_replaces_the_flat_charge_in_a_pull(self):
+        def converted(profile):
+            source = SpawnProfile(((1.0, profile),), 60.0, "spawn", 4, 4, 1.0)
+            return self.analyzer._encounter_spawn(source, "/forest/world_9_9", (0, 0), True)
+
+        caster = self.profile("pyromancer", "ability_firestorm")
+        fighter = converted(caster)
+        self.assertAlmostEqual(caster.ranged_damage_second, fighter.ranged_dps)
+        self.assertAlmostEqual(caster.ranged_volley, fighter.bonus)
+        self.assertAlmostEqual(20.0, converted(self.profile("mage", "ability_firestorm")).bonus)
 
     def test_slow_move_halves_idle_speed_only(self):
         spawns, _competitors = self.analyzer._spawns_cached(

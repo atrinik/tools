@@ -32,6 +32,8 @@ EXIT_TYPE = 66
 SAVEBED_TYPE = 106
 # Monster spell abilities; ``sp`` is the index into the server spell table.
 ABILITY_TYPE = 110
+BOW_TYPE = 14
+ARROW_TYPE = 13
 # Spell effect archetypes that spread as a cone (include/define.h CONE).
 CONE_TYPE = 88
 GEAR_TYPES = {

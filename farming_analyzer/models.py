@@ -43,6 +43,12 @@ class MonsterProfile:
     attack_types: tuple[str, ...] = ()
     spells: tuple[str, ...] = ()
     spell_types: tuple[str, ...] = ()
+    # Spell and arrow damage per second it deals from range, the damage of
+    # one volley (_ranged_threat), and the flat charge (HP) that stands for
+    # them in ``danger``.
+    ranged_damage_second: float = 0.0
+    ranged_volley: float = 0.0
+    ranged_charge: float = 0.0
 
 
 @dataclass
