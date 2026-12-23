@@ -521,13 +521,16 @@ from the server's rules (`_ranged_threat()`; `types/monster.c`
   firestorm or icestorm hits three times next to the caster;
 - a bow fires on one in `4 x Dex` actions, for the bow's and arrow's damage
   times the same factor;
-- neither rolls to hit, and the character's protections apply.
+- neither rolls to hit. The character's protections apply, and so does the
+  extra damage of a monster above the character's level, as for melee;
+- a heal or other harmless ability takes its share of the casts.
 
 That damage runs for the whole fight in every style. One volley is charged
 on top as a bonus: it lands at once, so healing cannot answer it. A monster
 whose ranged damage cannot be read (no `Dex`, no damaging spell) keeps the
 flat charge of the ranking's `danger` (20 HP for casting, 12 for a bow),
-and `danger` itself is unchanged.
+and `danger` itself is unchanged. So are kills and XP per hour: the health
+rest between pulls still counts melee damage only.
 
 This was checked on 2026-12-23 against 3,645 fights the playtester recorded
 on 59 maps (rank correlation, higher is better). The hardest bad pull's cost

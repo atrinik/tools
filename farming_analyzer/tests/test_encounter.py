@@ -416,6 +416,24 @@ type 110
 last_grace 7
 sp {firestorm_index}
 end
+Object ability_minor_healing
+type 110
+last_grace 7
+sp {minor_healing_index}
+end
+Object ability_magic_bullet
+type 110
+last_grace 7
+sp {magic_bullet_index}
+end
+Object ability_bullet_storm
+type 110
+last_grace 7
+sp {bullet_storm_index}
+end
+Object bullet
+attack_magic 100
+end
 Object {firestorm_arch}
 type 88
 attack_fire 100
@@ -490,8 +508,11 @@ def spell_archetypes() -> str:
     """The test archetypes, with firestorm's index and cast archetype read
     from the server's spell table rather than assumed."""
     table = read_spell_table(SERVER_ROOT)
-    index = next(number for number, (name, _arch) in enumerate(table) if name == "firestorm")
-    return ARCHETYPES.format(firestorm_index=index, firestorm_arch=table[index][1])
+    index = {name: number for number, (name, _arch) in enumerate(table)}
+    return ARCHETYPES.format(
+        firestorm_index=index["firestorm"], firestorm_arch=table[index["firestorm"]][1],
+        minor_healing_index=index["minor healing"], magic_bullet_index=index["magic bullet"],
+        bullet_storm_index=index["bullet storm"])
 
 SIZE = 24
 
@@ -610,13 +631,35 @@ class AnalyzerEncounterTest(unittest.TestCase):
         entry = self.analyzer.spell_entries()["firestorm"]
         profile = self.profile("pyromancer", "ability_firestorm")
         # Level 10: 0.75 + 10 / 4; rolled 80-100%; a cone hits its first ring
-        # 3 times. One cast every 2 (Dex) + 7 (ability) + 1 (magic) actions.
+        # 3 times. One cast every 2 (Dex) + 7 (ability) + 1 (magic) - 1 actions.
         cast = entry.bdam * 3.25 * 0.9 * 3
         self.assertAlmostEqual(cast, profile.ranged_volley)
-        self.assertAlmostEqual(cast * (0.05 * 4 / 0.125) / 10, profile.ranged_damage_second)
+        self.assertAlmostEqual(cast * (0.05 * 4 / 0.125) / 9, profile.ranged_damage_second)
         guarded = self.profile("pyromancer", "ability_firestorm", options=self.options(
             player_protections=(("fire", 50),)))
         self.assertAlmostEqual(cast / 2, guarded.ranged_volley)
+
+    def test_ranged_damage_grows_with_the_level_gap(self):
+        even = self.profile("pyromancer", "ability_firestorm")
+        # Level 10 against level 5: + 1/2 * 5 / min(20, 5).
+        above = self.profile("pyromancer", "ability_firestorm",
+                             options=self.options(character_level=5))
+        self.assertAlmostEqual(even.ranged_volley * 1.5, above.ranged_volley)
+        self.assertAlmostEqual(even.ranged_damage_second * 1.5, above.ranged_damage_second)
+
+    def test_a_heal_takes_its_share_of_the_casts(self):
+        alone = self.profile("pyromancer", "ability_firestorm")
+        mixed = self.profile("pyromancer", "ability_firestorm", "ability_minor_healing")
+        self.assertAlmostEqual(alone.ranged_volley / 2, mixed.ranged_volley)
+        self.assertAlmostEqual(alone.ranged_damage_second / 2, mixed.ranged_damage_second)
+        self.assertEqual(0.0, self.profile(
+            "pyromancer", "ability_minor_healing").ranged_damage_second)
+
+    def test_a_bullet_storm_does_a_magic_bullets_damage(self):
+        storm = self.profile("pyromancer", "ability_bullet_storm")
+        self.assertGreater(storm.ranged_volley, 0.0)
+        self.assertAlmostEqual(self.profile(
+            "pyromancer", "ability_magic_bullet").ranged_volley, storm.ranged_volley)
 
     def test_an_archer_shoots_one_action_in_four_dex(self):
         profile = self.profile("archer", "bow", "arrow")
