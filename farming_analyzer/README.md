@@ -508,8 +508,34 @@ time, cheapest first (kill seconds per DPS), and heals
 `--healing-per-second` plus `--health-regen` throughout without banking
 healing. The need is the deepest health deficit, less what the character's
 heal spell recovers there (see "Server spell model, health rest, and heal
-spells"), plus each monster's secondary-risk bonus (casting, bows, drain,
-poison, ...).
+spells"), plus each monster's secondary-risk bonus (drain, poison, and one
+volley of a caster or archer).
+
+**Casters and archers** deal their spell and arrow damage on top of melee,
+from the server's rules (`_ranged_threat()`; `types/monster.c`
+`process_func()`):
+
+- each AI action one in `Dex` tries a spell. The next has to wait for the
+  ability's `last_grace` plus the monster's `magic` actions;
+- a spell does `bdam` times the level's damage factor, and a cone such as
+  firestorm or icestorm hits three times next to the caster;
+- a bow fires on one in `4 x Dex` actions, for the bow's and arrow's damage
+  times the same factor;
+- neither rolls to hit, and the character's protections apply.
+
+That damage runs for the whole fight in every style. One volley is charged
+on top as a bonus: it lands at once, so healing cannot answer it. A monster
+whose ranged damage cannot be read (no `Dex`, no damaging spell) keeps the
+flat charge of the ranking's `danger` (20 HP for casting, 12 for a bow),
+and `danger` itself is unchanged.
+
+This was checked on 2026-12-23 against 3,645 fights the playtester recorded
+on 59 maps (rank correlation, higher is better). The hardest bad pull's cost
+against her damage per second went from 0.56 to 0.65, and against her share
+of fights that ended in a recall or death from 0.49 to 0.57. Line of sight
+for detection and allies calling further allies were tried on the same
+fights and added at most 0.02, so they stay unmodelled. `worst_pack` alone
+predicted neither.
 
 **Combat styles** (`--combat-style`):
 
@@ -600,8 +626,7 @@ python3 -m tools.farming_analyzer 37 --melee-damage 82 --weapon-class 44 \
 
 Not modelled: line of sight, doors opening and closing, scripted AI, pace,
 circle and waypoint movement (`move_type`), monsters fleeing, steady-state
-respawn order, ranged-attack cadence (a shooter's DPS uses its melee
-cadence), and player decisions mid-fight.
+respawn order, and player decisions mid-fight.
 
 ## Difficulty report
 
@@ -687,9 +712,6 @@ safety and the report. Planned next steps, in order of value:
    exit or seam and charge the spawns within engaged reach of it, rather
    than a disc footprint. This is what turned the 2026-11-25 retreats into
    packs.
-3. **Ranged cadence**: model spell `last_grace`/`magic` delays, the
-   one-in-`Dex` cast roll, and bow fire chance instead of melee cadence for
-   shooters, and use spell damage from `spellist.h` base and level damage.
 4. **Steady state**: a second clear after respawn timing, for farming
    rather than arrival.
 5. **Patrols**: `move_type` circle, pace and waypoint movement as wander

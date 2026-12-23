@@ -38,7 +38,9 @@ line in the classic server source (``classic/server/src``):
   with ``slow_move`` once idle and three times fighting. One tile per
   action;
 - casters and archers attack on their own AI actions from range
-  (``types/monster.c`` 809-870), so stepping away does not stop them.
+  (``types/monster.c`` 809-870), so stepping away does not stop them. Their
+  spell and arrow damage is ``ranged_dps``
+  (``FarmingAnalyzer._ranged_threat``).
 
 Line-of-sight, doors that open or close, scripted AI and live player
 positions are not modelled.
@@ -160,7 +162,13 @@ class EncounterSpawn:
     spells: tuple[str, ...] = ()
     melee_types: tuple[str, ...] = ()
     component: int | None = None
+    # Damage per second it deals with spells and arrows, from range.
+    ranged_dps: float = 0.0
     _prefix: dict | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def damages(self) -> bool:
+        return self.dps > 0.0 or self.ranged_dps > 0.0
 
     @property
     def engaged_radius(self) -> int:
@@ -545,8 +553,8 @@ def unkillable_harmless(spawn: EncounterSpawn, aoe: bool = False) -> bool:
     if not unkillable(spawn):
         return False
     if aoe:
-        return spawn.dps <= 0.0
-    return spawn.aggressive <= 0.0 or spawn.dps <= 0.0
+        return not spawn.damages
+    return spawn.aggressive <= 0.0 or not spawn.damages
 
 
 def _provoked(other: EncounterSpawn, x: int, y: int, component: int | None,
@@ -818,7 +826,7 @@ def _fighter(spawn: EncounterSpawn, probability: float, arrival: float,
              options: EncounterOptions, room: float, attackers: float = 1.0) -> Fighter:
     return Fighter(
         probability,
-        spawn.dps * melee_uptime(spawn, options, room, attackers),
+        spawn.dps * melee_uptime(spawn, options, room, attackers) + spawn.ranged_dps,
         fight_seconds(spawn, options, room, attackers),
         spawn.bonus, arrival)
 
@@ -1061,8 +1069,8 @@ def reasons(model: EncounterModel, options: EncounterOptions,
             f"hardest pull: {target.name} from ({hardest.x}, {hardest.y}) expects "
             f"{hardest.expected:.1f} attackers, worst {hardest.worst:g}"
             + (f" (joined by {', '.join(joined)})" if joined else ""))
-        alive_dps = sum(spawns[i].dps * melee_uptime(spawns[i], options, model.room,
-                                                     hardest.worst)
+        alive_dps = sum(spawns[i].ranged_dps + spawns[i].dps *
+                        melee_uptime(spawns[i], options, model.room, hardest.worst)
                         for i in (hardest.target,) + hardest.worst_joiners)
         heals = (f" and {options.heal_casts} heal(s) of {options.heal_amount:g} HP"
                  if options.heal_casts and options.heal_amount > 0.0 else "")
