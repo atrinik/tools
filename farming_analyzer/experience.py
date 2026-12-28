@@ -89,24 +89,14 @@ class ExperienceModel:
         return result
 
     def kill_cap(self, player_level: int) -> int:
+        """The most a skill at this level gets from one kill: a quarter of
+        its level (``exp_gain_limit()`` in the server's exp.c). The tighter
+        shares of ``calc_skill_exp()`` apply to other sources only since
+        Classic 5.137.0."""
         if player_level + 1 >= len(self.new_levels):
             return 0
-        if player_level < 2:
-            maximum = 0.85
-        elif player_level < 3:
-            maximum = 0.70
-        elif player_level < 4:
-            maximum = 0.60
-        elif player_level < 5:
-            maximum = 0.45
-        elif player_level < 7:
-            maximum = 0.35
-        elif player_level < 8:
-            maximum = 0.30
-        else:
-            maximum = 0.25
         level_span = self.new_levels[player_level + 1] - self.new_levels[player_level]
-        return int(level_span * 0.1 * maximum)
+        return level_span // 4
 
     def kill_xp(self, player_level: int, monster_level: int, monster_exp: int) -> int:
         if monster_level < 1 or monster_exp < 1 or monster_level >= len(self.level_exp):

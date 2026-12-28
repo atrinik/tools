@@ -161,16 +161,23 @@ class SecondarySkillScanTest(unittest.TestCase):
             replace(options, secondary_skill_level=5))]
         self.assertEqual(plain, level_only)
 
+    def test_default_min_xp_fraction_keeps_a_spot_worth_a_thirtieth_of_the_cap(self):
+        full = self.analyzer.experience.kill_xp(10, 10, 200)
+        for cap, passes in ((full / 0.036, True), (full / 0.034, False)):
+            with patch.object(ExperienceModel, "kill_cap", lambda model, level: cap):
+                payload = json.loads(self.run_cli("--json", "--explain-rejected"))
+            self.assertEqual(passes, bool(payload["results"]), cap)
+
     def test_min_xp_fraction_uses_the_split_cap(self):
         experience = self.analyzer.experience
         contributions = ((10, 0.5), (5, 0.5))
-        # The brutes cap both skills, so each half earns its skill's rounded
-        # half cap, far below the primary skill's cap.
+        # The brutes cap the secondary skill only, so the halves together
+        # earn far less than the primary skill's cap.
         average = experience.shared_kill_xp(contributions, 10, 200)
-        self.assertEqual(int(experience.kill_cap(10) * 0.5 + 0.5) +
+        self.assertEqual(int(experience.kill_xp(10, 10, 200) * 0.5 + 0.5) +
                          int(experience.kill_cap(5) * 0.5 + 0.5), average)
-        self.assertLess(average, 0.6 * experience.kill_cap(10))
-        args = ("--json", "--explain-rejected", "--min-xp-fraction", "0.6")
+        self.assertLess(average, 0.25 * experience.kill_cap(10))
+        args = ("--json", "--explain-rejected", "--min-xp-fraction", "0.25")
         # Measured against the primary cap alone, the split map is rejected...
         with patch.object(ExperienceModel, "shared_kill_cap",
                           lambda model, _contributions: model.kill_cap(10)):
@@ -183,9 +190,9 @@ class SecondarySkillScanTest(unittest.TestCase):
             *args, "--secondary-skill-level", "5", "--secondary-damage-share", "0.5"))
         self.assertEqual(1, len(split["results"]))
         self.assertEqual(average, split["results"][0]["avg_xp"])
-        # Without the split the brutes earn the full primary cap and pass too.
+        # Without the split the brutes earn the full primary XP and pass too.
         plain = json.loads(self.run_cli(*args))
-        self.assertEqual(experience.kill_cap(10), plain["results"][0]["avg_xp"])
+        self.assertEqual(experience.kill_xp(10, 10, 200), plain["results"][0]["avg_xp"])
 
     def test_validation(self):
         for extra, message in (

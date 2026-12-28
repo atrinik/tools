@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="fixed traversal overhead for each clear")
     parser.add_argument("--shop-sell-fraction", type=finite_float, default=0.20)
     parser.add_argument("--min-spawns", type=int, default=3)
-    parser.add_argument("--min-xp-fraction", type=finite_float, default=0.35,
+    parser.add_argument("--min-xp-fraction", type=finite_float, default=0.035,
                         help="minimum average XP/kill as a fraction of the kill cap")
     parser.add_argument("--max-level-gap", type=int, default=5,
                         help="exclude if a monster exceeds max(skill, character level)+gap")

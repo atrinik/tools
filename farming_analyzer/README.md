@@ -120,8 +120,10 @@ The default safety filter rejects any location containing an active monster
 more than five levels above the higher of the supplied skill level and
 `--character-level`. This lets a veteran character train a lower-level skill
 in areas the character can survive. Change the allowance with
-`--max-level-gap`. The default minimum average XP is 35% of the server's
-per-kill XP cap; change it with `--min-xp-fraction`.
+`--max-level-gap`. The default minimum average XP is 3.5% of the server's
+per-kill XP cap; change it with `--min-xp-fraction`. A profile saved before the
+cap followed Classic 5.137.0 holds the old default of 0.35, which now rejects
+most spots: save it again with `--min-xp-fraction 0.035`.
 
 `--exclude-region NAME` matches case-insensitive region IDs and display names.
 It also excludes child regions, so excluding `Eld Woods` removes both
@@ -988,10 +990,10 @@ counts the kills before the first rest of either kind, mana or health, and
 constants, and `combat_model` reads `spell_hits_divided_by_attack_delay` with
 `--spell`. Numeric flags reject `nan` and `inf`.
 
-The per-kill XP cap (`calc_skill_exp()`, 2.5% of the skill level's span from
-skill level 8) already makes every monster at or above the skill's level award
-the same XP, so with the spell's real damage per cast the ranking favours the
-spots whose capped monsters die in the fewest casts, with the fewest rests.
+A kill gives a skill at most a quarter of its level (`exp_gain_limit()`,
+Classic 5.137.0 and later; before, 2.5% from skill level 8), so harder monsters
+are worth more, and with the spell's real damage per cast the ranking favours
+the spots with the most XP per cast, with the fewest rests.
 
 The overall score normalizes eligible locations against the current scan and
 weights XP/hour 45%, money/hour 20%, loot packages/hour 10%, and safety 25%.
@@ -1126,7 +1128,7 @@ and heal inputs and their validation, a saved spell profile, the unchanged
 mana cycle without health inputs, the mana reserve, health regeneration by
 server ticks with and without Meditation, mid-clear health rests, heal casts
 at the encounter trough, and Sera's level 42 Firestorm build on Old Outpost's
-fire-weak trolls (capped XP, three-hit kills, next-ring AoE share, health
+fire-weak trolls (three-hit kills, next-ring AoE share, health
 rest only where damage outlasts the mana rest).
 
 `test_kill_xp_share.py` covers the kill XP split: one skill with all the
