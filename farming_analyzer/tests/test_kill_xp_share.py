@@ -161,6 +161,13 @@ class SecondarySkillScanTest(unittest.TestCase):
             replace(options, secondary_skill_level=5))]
         self.assertEqual(plain, level_only)
 
+    def test_default_min_xp_fraction_keeps_a_spot_worth_a_thirtieth_of_the_cap(self):
+        full = self.analyzer.experience.kill_xp(10, 10, 200)
+        for cap, passes in ((full / 0.036, True), (full / 0.034, False)):
+            with patch.object(ExperienceModel, "kill_cap", lambda model, level: cap):
+                payload = json.loads(self.run_cli("--json", "--explain-rejected"))
+            self.assertEqual(passes, bool(payload["results"]), cap)
+
     def test_min_xp_fraction_uses_the_split_cap(self):
         experience = self.analyzer.experience
         contributions = ((10, 0.5), (5, 0.5))

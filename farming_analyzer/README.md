@@ -121,7 +121,9 @@ more than five levels above the higher of the supplied skill level and
 `--character-level`. This lets a veteran character train a lower-level skill
 in areas the character can survive. Change the allowance with
 `--max-level-gap`. The default minimum average XP is 3.5% of the server's
-per-kill XP cap; change it with `--min-xp-fraction`.
+per-kill XP cap; change it with `--min-xp-fraction`. A profile saved before the
+cap followed Classic 5.137.0 holds the old default of 0.35, which now rejects
+most spots: save it again with `--min-xp-fraction 0.035`.
 
 `--exclude-region NAME` matches case-insensitive region IDs and display names.
 It also excludes child regions, so excluding `Eld Woods` removes both

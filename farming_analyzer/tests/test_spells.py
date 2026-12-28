@@ -402,6 +402,7 @@ class FirestormSpotTest(unittest.TestCase):
         one_hit = self.analyze(path, firestorm(
             spell="", hits_per_cast=1, damage_per_attack=12.5, extra_target_share=1.0))
         # The same creatures are worth the same, and less than the cap.
+        self.assertAlmostEqual(65_485.53, cone.avg_xp, places=2)
         self.assertEqual(one_hit.avg_xp, cone.avg_xp)
         self.assertLess(cone.avg_xp, self.analyzer.experience.kill_cap(16))
         # Trolls take 30% more fire: effective HP below raw HP.
