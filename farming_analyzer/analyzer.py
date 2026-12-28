@@ -2361,7 +2361,7 @@ class FarmingAnalyzer:
         if xp / count < kill_cap * options.minimum_xp_fraction:
             self.rejections.append((
                 relpath, f"average XP {xp / count:.0f} below "
-                f"{options.minimum_xp_fraction:.0%} of kill cap"))
+                f"{options.minimum_xp_fraction:.1%} of kill cap"))
             return None
         hp = sum(spawn.weighted("hp") for spawn in spawns)
         effective_hp = sum(spawn.weighted("effective_hp") for spawn in spawns)

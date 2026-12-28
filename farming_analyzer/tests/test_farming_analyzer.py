@@ -68,12 +68,16 @@ class FarmingAnalyzerTest(unittest.TestCase):
 
     def test_level_18_server_xp_formula_and_cap(self):
         xp = self.analyzer.experience
-        self.assertEqual(22_500, xp.kill_cap(18))
+        # exp_gain_limit(): a quarter of the level (the server's own test
+        # expects 4000 at level 5).
+        self.assertEqual(4_000, xp.kill_cap(5))
+        self.assertEqual(225_000, xp.kill_cap(18))
         self.assertEqual(0, xp.kill_xp(18, 12, 105))
         self.assertEqual(16_800, xp.kill_xp(18, 16, 105))
         self.assertEqual(19_992, xp.kill_xp(18, 17, 105))
         self.assertEqual(18_468, xp.kill_xp(18, 17, 97))
-        self.assertEqual(22_500, xp.kill_xp(18, 18, 102))
+        self.assertEqual(28_245, xp.kill_xp(18, 18, 102))
+        self.assertEqual(225_000, xp.kill_xp(18, 18, 1_020))
 
     def test_money_format_uses_gold_silver_and_copper(self):
         self.assertEqual("0c", _fmt_money(0))
@@ -157,7 +161,7 @@ class FarmingAnalyzerTest(unittest.TestCase):
         self.assertIsNotNone(result)
         assert result is not None
         self.assertEqual(14, result.spawns)
-        self.assertEqual(282_168, result.xp_clear)
+        self.assertEqual(369_605, result.xp_clear)
         self.assertEqual(2_821, result.hp_clear)
         self.assertAlmostEqual(39.6, result.avg_damage, places=1)
         self.assertAlmostEqual(18.6, result.loot_clear, places=1)
@@ -407,8 +411,8 @@ class FarmingAnalyzerTest(unittest.TestCase):
         assert daytime is not None and nighttime is not None
         self.assertEqual(7, daytime.spawns)
         self.assertEqual(10, nighttime.spawns)
-        self.assertEqual(157_500, daytime.xp_clear)
-        self.assertEqual(225_000, nighttime.xp_clear)
+        self.assertEqual(268_548, daytime.xp_clear)
+        self.assertEqual(455_820, nighttime.xp_clear)
 
     def test_strakewood_density_is_distinct_from_direct_aggro(self):
         path = ROOT / "maps" / "shattered_islands" / "world_4_51"
@@ -518,7 +522,7 @@ class FarmingAnalyzerTest(unittest.TestCase):
         swamp = self.analyzer.scan(swamp_options)
         swamp_circuit = next(result for result in swamp if result.path.startswith("circuit["))
         self.assertEqual(24, swamp_circuit.spawns)
-        self.assertEqual(540_000, swamp_circuit.xp_clear)
+        self.assertEqual(1_135_519, swamp_circuit.xp_clear)
         self.assertAlmostEqual(31.8, swamp_circuit.loot_clear, places=1)
         self.assertEqual("The Strakewood Island", swamp_circuit.location.split(";", 1)[0])
         self.assertEqual(
@@ -538,7 +542,7 @@ class FarmingAnalyzerTest(unittest.TestCase):
         graveyard = self.analyzer.scan(grave_options)
         grave_circuit = next(result for result in graveyard if result.path.startswith("circuit["))
         self.assertEqual(21, grave_circuit.spawns)
-        self.assertEqual(456_372, grave_circuit.xp_clear)
+        self.assertEqual(773_286, grave_circuit.xp_clear)
 
     def test_world_map_depth_is_not_mistaken_for_a_horizontal_coordinate(self):
         self.assertEqual(

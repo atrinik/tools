@@ -401,8 +401,9 @@ class FirestormSpotTest(unittest.TestCase):
         cone = self.analyze(path, firestorm())
         one_hit = self.analyze(path, firestorm(
             spell="", hits_per_cast=1, damage_per_attack=12.5, extra_target_share=1.0))
-        # Every troll and giant there is at or above wizardry 16: the cap.
-        self.assertEqual(self.analyzer.experience.kill_cap(16), cone.avg_xp)
+        # The same creatures are worth the same, and less than the cap.
+        self.assertEqual(one_hit.avg_xp, cone.avg_xp)
+        self.assertLess(cone.avg_xp, self.analyzer.experience.kill_cap(16))
         # Trolls take 30% more fire: effective HP below raw HP.
         self.assertLess(cone.effective_hp_clear, cone.hp_clear)
         self.assertLess(cone.avg_kill_seconds, one_hit.avg_kill_seconds * 0.4)
